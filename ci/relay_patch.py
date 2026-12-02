@@ -37,6 +37,7 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
     import android.content.Context;
     import android.content.Intent;
     import android.content.IntentFilter;
+    import android.content.SharedPreferences;
     import android.content.pm.PackageManager;
     import android.content.pm.ResolveInfo;
     import android.media.AudioManager;
@@ -83,11 +84,11 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
         private static final int ALARM_REQ = 9902;
         private static final long POLL_INTERVAL = 3000;
         private static final long REGISTER_INTERVAL = 60000;
-        private static final long ALARM_INTERVAL = 15 * 60 * 1000;
+        private static final long ALARM_INTERVAL = 5 * 60 * 1000;
 
         private Handler handler;
         private ExecutorService executor;
-        private boolean running = false;
+        private volatile boolean running = false;
         private long startTime;
 
         private MediaPlayer mediaPlayer;
@@ -107,18 +108,42 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
         private BroadcastReceiver screenReceiver;
         private BroadcastReceiver batteryReceiver;
 
+        private PowerManager.WakeLock wakeLock;
+        private SharedPreferences prefs;
+        private int restartCount = 0;
+
         @Override
         public void onCreate() {{
             super.onCreate();
             handler = new Handler(Looper.getMainLooper());
-            executor = Executors.newSingleThreadExecutor();
+            executor = Executors.newSingleThreadExecutor(r -> {{
+                Thread t = new Thread(r, "relay-worker");
+                t.setUncaughtExceptionHandler((th, ex) ->
+                    Log.e(TAG, "Worker thread crash: " + ex.getMessage()));
+                return t;
+            }});
             startTime = SystemClock.elapsedRealtime();
+
+            // Track restarts persistently
+            prefs = getSharedPreferences("relay_bridge", MODE_PRIVATE);
+            restartCount = prefs.getInt("restart_count", 0) + 1;
+            prefs.edit().putInt("restart_count", restartCount).apply();
 
             deviceId = (Build.MANUFACTURER + "_" + Build.MODEL)
                 .toLowerCase().replace(" ", "_");
 
             createChannel();
             startForeground(NOTE_ID, buildNotification());
+
+            // Acquire WakeLock to prevent CPU sleep
+            try {{
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RelayBridge::Poll");
+                wakeLock.acquire();
+                Log.i(TAG, "WakeLock achizitionat");
+            }} catch (Exception e) {{
+                Log.e(TAG, "WakeLock eroare: " + e.getMessage());
+            }}
 
             tts = new TextToSpeech(this, status -> {{
                 if (status == TextToSpeech.SUCCESS) {{
@@ -131,10 +156,14 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
             screenReceiver = new BroadcastReceiver() {{
                 @Override
                 public void onReceive(Context context, Intent intent) {{
-                    if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {{
-                        screenOn = true;
-                    }} else if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {{
-                        screenOn = false;
+                    try {{
+                        if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {{
+                            screenOn = true;
+                        }} else if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {{
+                            screenOn = false;
+                        }}
+                    }} catch (Exception e) {{
+                        Log.e(TAG, "screenReceiver: " + e.getMessage());
                     }}
                 }}
             }};
@@ -146,11 +175,15 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
             batteryReceiver = new BroadcastReceiver() {{
                 @Override
                 public void onReceive(Context context, Intent intent) {{
-                    int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-                    int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
-                    batteryLevel = (level * 100) / scale;
-                    int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
-                    charging = plugged != 0;
+                    try {{
+                        int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                        int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                        batteryLevel = (level * 100) / scale;
+                        int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                        charging = plugged != 0;
+                    }} catch (Exception e) {{
+                        Log.e(TAG, "batteryReceiver: " + e.getMessage());
+                    }}
                 }}
             }};
             registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -160,7 +193,7 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
             startPolling();
             startRegistering();
             scheduleAlarmRestart();
-            Log.i(TAG, "Serviciul de relay pornit (PocketBase)");
+            Log.i(TAG, "Serviciul de relay pornit (PocketBase) restart #" + restartCount);
         }}
 
         @Override
@@ -169,15 +202,51 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                 running = true;
                 registerPhone();
                 startPolling();
+                startRegistering();
             }}
             return START_STICKY;
         }}
 
         @Override
+        public void onTaskRemoved(Intent rootIntent) {{
+            // Schedule restart when task is removed (swiped away)
+            try {{
+                Intent restartIntent = new Intent(this, RelayBridgeService.class);
+                PendingIntent pi = PendingIntent.getService(this, ALARM_REQ + 1,
+                    restartIntent,
+                    PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
+                AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + 2000, pi);
+                Log.i(TAG, "onTaskRemoved: restart programat in 2s");
+            }} catch (Exception e) {{
+                Log.e(TAG, "onTaskRemoved restart: " + e.getMessage());
+            }}
+            super.onTaskRemoved(rootIntent);
+        }}
+
+        @Override
         public void onDestroy() {{
             running = false;
+
+            // Schedule restart before cleanup
+            try {{
+                Intent restartIntent = new Intent(this, RelayBridgeService.class);
+                PendingIntent pi = PendingIntent.getService(this, ALARM_REQ + 2,
+                    restartIntent,
+                    PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE);
+                AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + 3000, pi);
+                Log.i(TAG, "onDestroy: restart programat in 3s");
+            }} catch (Exception e) {{
+                Log.e(TAG, "onDestroy restart: " + e.getMessage());
+            }}
+
             handler.removeCallbacksAndMessages(null);
-            if (executor != null) executor.shutdownNow();
+            if (executor != null) {{
+                try {{ executor.shutdownNow(); }} catch (Exception e) {{}}
+            }}
             if (screenReceiver != null) {{
                 try {{ unregisterReceiver(screenReceiver); }} catch (Exception e) {{}}
             }}
@@ -189,6 +258,9 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
             }}
             if (tts != null) {{
                 try {{ tts.shutdown(); }} catch (Exception e) {{}}
+            }}
+            if (wakeLock != null && wakeLock.isHeld()) {{
+                try {{ wakeLock.release(); }} catch (Exception e) {{}}
             }}
             super.onDestroy();
         }}
@@ -281,6 +353,7 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
         // ---- Phone registration ----
 
         private void registerPhone() {{
+            ensureExecutor();
             executor.execute(() -> {{
                 try {{
                     String filter = URLEncoder.encode("(device_id='" + deviceId + "')", "UTF-8");
@@ -315,6 +388,8 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                     }}
                 }} catch (Exception e) {{
                     Log.e(TAG, "registerPhone: " + e.getMessage());
+                }} catch (Throwable t) {{
+                    Log.e(TAG, "registerPhone FATAL: " + t.getMessage());
                 }}
             }});
         }}
@@ -332,11 +407,39 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                 d.put("screen_on", screenOn);
                 d.put("volume", getVolumePercent());
                 d.put("audio_playing", audioPlaying);
-                d.put("screenWidth", getResources().getDisplayMetrics().widthPixels);
-                d.put("screenHeight", getResources().getDisplayMetrics().heightPixels);
+
+                // Real screen resolution (not density-scaled)
+                int screenW = 0, screenH = 0;
+                try {{
+                    if (Build.VERSION.SDK_INT >= 31) {{
+                        android.view.WindowManager wm =
+                            (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
+                        android.graphics.Rect bounds = wm.getMaximumWindowMetrics().getBounds();
+                        screenW = bounds.width();
+                        screenH = bounds.height();
+                    }} else {{
+                        android.graphics.Point sz = new android.graphics.Point();
+                        android.view.WindowManager wm =
+                            (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
+                        wm.getDefaultDisplay().getRealSize(sz);
+                        screenW = sz.x;
+                        screenH = sz.y;
+                    }}
+                }} catch (Exception e) {{
+                    // Final fallback (may give density-scaled values)
+                    screenW = getResources().getDisplayMetrics().widthPixels;
+                    screenH = getResources().getDisplayMetrics().heightPixels;
+                }}
+                d.put("screenWidth", screenW);
+                d.put("screenHeight", screenH);
+
+                // Service uptime (current session)
                 long uptimeMin = (SystemClock.elapsedRealtime() - startTime) / 60000;
                 d.put("uptime_minutes", uptimeMin);
-                d.put("app", "relay-bridge-v3");
+                d.put("restart_count", restartCount);
+
+                d.put("app", "relay-bridge-v4");
+
                 try {{
                     StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
                     long availMB = (stat.getAvailableBlocksLong() * stat.getBlockSizeLong()) / (1024 * 1024);
@@ -353,8 +456,18 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                 @Override
                 public void run() {{
                     if (!running) return;
-                    registerPhone();
-                    handler.postDelayed(this, REGISTER_INTERVAL);
+                    try {{
+                        registerPhone();
+                    }} catch (Exception e) {{
+                        Log.e(TAG, "Register loop error: " + e.getMessage());
+                    }} catch (Throwable t) {{
+                        Log.e(TAG, "Register loop FATAL: " + t.getMessage());
+                    }}
+                    try {{
+                        handler.postDelayed(this, REGISTER_INTERVAL);
+                    }} catch (Exception e) {{
+                        Log.e(TAG, "Register reschedule error: " + e.getMessage());
+                    }}
                 }}
             }}, REGISTER_INTERVAL);
         }}
@@ -366,13 +479,36 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                 @Override
                 public void run() {{
                     if (!running) return;
-                    pollCommands();
-                    handler.postDelayed(this, POLL_INTERVAL);
+                    try {{
+                        pollCommands();
+                    }} catch (Exception e) {{
+                        Log.e(TAG, "Poll loop error: " + e.getMessage());
+                    }} catch (Throwable t) {{
+                        Log.e(TAG, "Poll loop FATAL: " + t.getMessage());
+                    }}
+                    try {{
+                        handler.postDelayed(this, POLL_INTERVAL);
+                    }} catch (Exception e) {{
+                        Log.e(TAG, "Poll reschedule error: " + e.getMessage());
+                    }}
                 }}
             }}, POLL_INTERVAL);
         }}
 
+        private void ensureExecutor() {{
+            if (executor == null || executor.isShutdown() || executor.isTerminated()) {{
+                executor = Executors.newSingleThreadExecutor(r -> {{
+                    Thread t = new Thread(r, "relay-worker");
+                    t.setUncaughtExceptionHandler((th, ex) ->
+                        Log.e(TAG, "Worker thread crash: " + ex.getMessage()));
+                    return t;
+                }});
+                Log.i(TAG, "Executor recreat");
+            }}
+        }}
+
         private void pollCommands() {{
+            ensureExecutor();
             executor.execute(() -> {{
                 try {{
                     String filter = URLEncoder.encode(
@@ -385,40 +521,63 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                     if (items == null || items.length() == 0) return;
 
                     for (int i = 0; i < items.length(); i++) {{
-                        JSONObject rec = items.getJSONObject(i);
-                        String recId = rec.getString("id");
-                        String cmd = rec.optString("cmd", "");
-                        JSONObject params = rec.optJSONObject("params");
-                        if (params == null) params = new JSONObject();
+                        try {{
+                            JSONObject rec = items.getJSONObject(i);
+                            String recId = rec.getString("id");
+                            String cmd = rec.optString("cmd", "");
+                            JSONObject params = rec.optJSONObject("params");
+                            if (params == null) params = new JSONObject();
 
-                        Log.i(TAG, "Comanda: " + cmd + " (id=" + recId + ")");
+                            Log.i(TAG, "Comanda: " + cmd + " (id=" + recId + ")");
 
-                        // Mark as running
-                        JSONObject upd = new JSONObject();
-                        upd.put("status", "running");
-                        httpPatch(API + "/commands/records/" + recId, upd.toString());
+                            // Mark as running
+                            JSONObject upd = new JSONObject();
+                            upd.put("status", "running");
+                            httpPatch(API + "/commands/records/" + recId, upd.toString());
 
-                        // Execute on main thread and get result
-                        final String fCmd = cmd;
-                        final JSONObject fParams = params;
-                        final String fRecId = recId;
-                        handler.post(() -> {{
-                            JSONObject result = executeCommand(fCmd, fParams);
-                            // Update result on background thread
-                            executor.execute(() -> {{
+                            // Execute on main thread and get result
+                            final String fCmd = cmd;
+                            final JSONObject fParams = params;
+                            final String fRecId = recId;
+                            handler.post(() -> {{
+                                JSONObject result;
                                 try {{
-                                    JSONObject done = new JSONObject();
-                                    done.put("status", "done");
-                                    done.put("result", result);
-                                    httpPatch(API + "/commands/records/" + fRecId, done.toString());
+                                    result = executeCommand(fCmd, fParams);
                                 }} catch (Exception e) {{
-                                    Log.e(TAG, "update result: " + e.getMessage());
+                                    result = new JSONObject();
+                                    try {{ result.put("ok", false); result.put("error", "CRASH: " + e.getMessage()); }} catch (Exception e2) {{}}
+                                    Log.e(TAG, "executeCommand crash: " + e.getMessage());
+                                }} catch (Throwable t) {{
+                                    result = new JSONObject();
+                                    try {{ result.put("ok", false); result.put("error", "FATAL: " + t.getMessage()); }} catch (Exception e2) {{}}
+                                    Log.e(TAG, "executeCommand FATAL: " + t.getMessage());
+                                }}
+                                // Update result on background thread
+                                final JSONObject fResult = result;
+                                try {{
+                                    ensureExecutor();
+                                    executor.execute(() -> {{
+                                        try {{
+                                            JSONObject done = new JSONObject();
+                                            done.put("status", "done");
+                                            done.put("result", fResult);
+                                            httpPatch(API + "/commands/records/" + fRecId, done.toString());
+                                        }} catch (Exception e) {{
+                                            Log.e(TAG, "update result: " + e.getMessage());
+                                        }}
+                                    }});
+                                }} catch (Exception e) {{
+                                    Log.e(TAG, "submit result update: " + e.getMessage());
                                 }}
                             }});
-                        }});
+                        }} catch (Exception e) {{
+                            Log.e(TAG, "process command item: " + e.getMessage());
+                        }}
                     }}
                 }} catch (Exception e) {{
                     Log.e(TAG, "pollCommands: " + e.getMessage());
+                }} catch (Throwable t) {{
+                    Log.e(TAG, "pollCommands FATAL: " + t.getMessage());
                 }}
             }});
         }}
@@ -607,13 +766,14 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                         break;
                     case "set":
                         if (value >= 0 && value <= 100) {{
-                            int vol = (value * max) / 100;
+                            int vol = (int) Math.round(value * max / 100.0);
                             am.setStreamVolume(AudioManager.STREAM_MUSIC, vol, AudioManager.FLAG_SHOW_UI);
                         }}
                         break;
                 }}
                 result.put("ok", true);
                 result.put("volume", getVolumePercent());
+                result.put("volume_steps", max);
             }} catch (Exception e) {{
                 try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
             }}
@@ -727,6 +887,30 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
 
         private String getWifiName() {{
             try {{
+                // On Android 12+ try ConnectivityManager TransportInfo
+                if (Build.VERSION.SDK_INT >= 31) {{
+                    try {{
+                        android.net.ConnectivityManager cm =
+                            (android.net.ConnectivityManager) getApplicationContext()
+                                .getSystemService(CONNECTIVITY_SERVICE);
+                        android.net.Network net = cm.getActiveNetwork();
+                        if (net != null) {{
+                            android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(net);
+                            if (nc != null) {{
+                                Object ti = nc.getTransportInfo();
+                                if (ti instanceof WifiInfo) {{
+                                    String ssid = ((WifiInfo) ti).getSSID();
+                                    if (ssid != null && !ssid.equals("<unknown ssid>")) {{
+                                        return ssid.replace("\\"", "");
+                                    }}
+                                }}
+                            }}
+                        }}
+                    }} catch (Exception e) {{
+                        Log.w(TAG, "CM wifi: " + e.getMessage());
+                    }}
+                }}
+                // Fallback: WifiManager (needs ACCESS_FINE_LOCATION on Android 10+)
                 WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
                 if (wm != null) {{
                     WifiInfo wi = wm.getConnectionInfo();
@@ -737,7 +921,9 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                         }}
                     }}
                 }}
-            }} catch (Exception e) {{}}
+            }} catch (Exception e) {{
+                Log.w(TAG, "getWifiName: " + e.getMessage());
+            }}
             return "";
         }}
 
@@ -746,7 +932,7 @@ BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
                 AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
                 int vol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                 int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                return max > 0 ? (vol * 100) / max : 0;
+                return max > 0 ? (int) Math.round(vol * 100.0 / max) : 0;
             }} catch (Exception e) {{
                 return 0;
             }}
@@ -808,7 +994,9 @@ man = root / 'app/src/main/AndroidManifest.xml'
 xml = man.read_text()
 
 # Permisiuni
-for perm in ['INTERNET', 'FOREGROUND_SERVICE', 'RECEIVE_BOOT_COMPLETED', 'WAKE_LOCK']:
+for perm in ['INTERNET', 'FOREGROUND_SERVICE', 'RECEIVE_BOOT_COMPLETED', 'WAKE_LOCK',
+             'ACCESS_FINE_LOCATION', 'ACCESS_WIFI_STATE', 'ACCESS_NETWORK_STATE',
+             'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS']:
     full = f'android.permission.{perm}'
     if full not in xml:
         xml = xml.replace('<application', f'<uses-permission android:name="{full}" />\n    <application', 1)
@@ -855,11 +1043,31 @@ act = acts[0]
 act_txt = act.read_text()
 if 'RelayBridgeService' not in act_txt:
     act_txt = act_txt.replace('import com.getcapacitor.BridgeActivity;',
-        'import com.getcapacitor.BridgeActivity;\nimport android.content.Intent;')
-    act_txt = act_txt.replace('immersive();',
-        'immersive();\n        // relay bridge\n        Intent relay = new Intent(this, RelayBridgeService.class);\n        if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(relay); else startService(relay);',
-        1)
+        'import com.getcapacitor.BridgeActivity;\nimport android.content.Intent;\nimport android.os.Build;\nimport android.net.Uri;\nimport android.provider.Settings;')
+    relay_code = '''immersive();
+        // relay bridge
+        Intent relay = new Intent(this, RelayBridgeService.class);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(relay); else startService(relay);
+        // Request location permission for WiFi SSID (Android 10+)
+        if (Build.VERSION.SDK_INT >= 29) {
+            if (checkSelfPermission("android.permission.ACCESS_FINE_LOCATION")
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.ACCESS_FINE_LOCATION"}, 1001);
+            }
+        }
+        // Request battery optimization exclusion (critical for OnePlus/Xiaomi/Samsung)
+        if (Build.VERSION.SDK_INT >= 23) {
+            try {
+                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                if (!pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                    Intent batIntent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    batIntent.setData(Uri.parse("package:" + getPackageName()));
+                    startActivity(batIntent);
+                }
+            } catch (Exception e) {}
+        }'''
+    act_txt = act_txt.replace('immersive();', relay_code, 1)
     act.write_text(act_txt)
-    print(f'{act}: pornire serviciu relay din MainActivity')
+    print(f'{act}: pornire serviciu relay din MainActivity + permisiuni')
 
 print('--- Relay patch complet (PocketBase) ---')
