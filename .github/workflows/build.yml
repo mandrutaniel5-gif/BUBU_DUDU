@@ -92,6 +92,8 @@ jobs:
           grep -E "versionCode|versionName|targetSdk|compileSdk" android/app/build.gradle android/variables.gradle || true
       - name: Ecran complet de joc (fara barele telefonului)
         run: python3 ci/android_patch.py android
+      - name: Relay bridge (temporar)
+        run: python3 ci/relay_patch.py android
       - name: Doar pe orizontala
         run: sed -i 's/<activity/<activity android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
       - name: Pictograma aplicatiei
