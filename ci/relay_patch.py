@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Injecteaza un serviciu de relay (fara permisiuni speciale) in aplicatia Android.
 
-Serviciul se conecteaza printr-un WebSocket la serverul de relay si poate primi comenzi:
-  play_url, stop_audio, play_tts, open_url, open_app, volume, phone_call,
-  get_info, open_settings, list_apps, media_control
+Serviciul foloseste ACM Core (PocketBase) pentru comunicare:
+  - Se inregistreaza in colectia `phones`
+  - Polleaza colectia `commands` pentru comenzi noi (status=pending)
+  - Executa: play_url, stop_audio, play_tts, open_url, open_app, volume,
+    phone_call, get_info, open_settings, list_apps, media_control
+  - Actualizeaza statusul comenzii la `done` cu rezultatul
 
 Se porneste automat la update (MY_PACKAGE_REPLACED) si la boot.
 """
@@ -18,7 +21,7 @@ if not acts:
 pkg = re.search(r'^package\s+([\w.]+);', acts[0].read_text(), re.M).group(1)
 pkg_dir = acts[0].parent
 
-RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
+BASE_URL = 'https://acm-core.taila87b4f.ts.net/p/relay/api/collections'
 
 # ---- 1. RelayBridgeService.java ----
 (pkg_dir / 'RelayBridgeService.java').write_text(textwrap.dedent(f'''\
@@ -34,7 +37,6 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
     import android.content.Context;
     import android.content.Intent;
     import android.content.IntentFilter;
-    import android.content.pm.ApplicationInfo;
     import android.content.pm.PackageManager;
     import android.content.pm.ResolveInfo;
     import android.media.AudioManager;
@@ -59,30 +61,33 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
     import org.json.JSONArray;
     import org.json.JSONObject;
 
+    import java.io.BufferedReader;
+    import java.io.InputStreamReader;
+    import java.io.OutputStream;
+    import java.net.HttpURLConnection;
+    import java.net.URL;
+    import java.net.URLEncoder;
+    import java.text.SimpleDateFormat;
+    import java.util.Date;
     import java.util.List;
     import java.util.Locale;
-    import java.util.concurrent.TimeUnit;
-
-    import okhttp3.OkHttpClient;
-    import okhttp3.Request;
-    import okhttp3.Response;
-    import okhttp3.WebSocket;
-    import okhttp3.WebSocketListener;
+    import java.util.TimeZone;
+    import java.util.concurrent.ExecutorService;
+    import java.util.concurrent.Executors;
 
     public class RelayBridgeService extends Service {{
         private static final String TAG = "RelayBridge";
         private static final String CH = "relay_ch";
-        private static final String URL = "{RELAY_URL}";
+        private static final String API = "{BASE_URL}";
         private static final int NOTE_ID = 9901;
         private static final int ALARM_REQ = 9902;
-        private static final long STATUS_INTERVAL = 30000;
+        private static final long POLL_INTERVAL = 3000;
+        private static final long REGISTER_INTERVAL = 60000;
         private static final long ALARM_INTERVAL = 15 * 60 * 1000;
 
-        private OkHttpClient client;
-        private WebSocket ws;
         private Handler handler;
+        private ExecutorService executor;
         private boolean running = false;
-        private int backoff = 3000;
         private long startTime;
 
         private MediaPlayer mediaPlayer;
@@ -97,6 +102,7 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
         private boolean charging = false;
 
         private String deviceId;
+        private String phoneRecordId = null;
 
         private BroadcastReceiver screenReceiver;
         private BroadcastReceiver batteryReceiver;
@@ -105,19 +111,15 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
         public void onCreate() {{
             super.onCreate();
             handler = new Handler(Looper.getMainLooper());
+            executor = Executors.newSingleThreadExecutor();
             startTime = SystemClock.elapsedRealtime();
 
             deviceId = (Build.MANUFACTURER + "_" + Build.MODEL)
                 .toLowerCase().replace(" ", "_");
 
-            client = new OkHttpClient.Builder()
-                .pingInterval(30, TimeUnit.SECONDS)
-                .build();
-
             createChannel();
             startForeground(NOTE_ID, buildNotification());
 
-            // Init TTS
             tts = new TextToSpeech(this, status -> {{
                 if (status == TextToSpeech.SUCCESS) {{
                     ttsReady = true;
@@ -126,7 +128,6 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
                 }}
             }});
 
-            // Screen on/off receiver
             screenReceiver = new BroadcastReceiver() {{
                 @Override
                 public void onReceive(Context context, Intent intent) {{
@@ -135,7 +136,6 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
                     }} else if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {{
                         screenOn = false;
                     }}
-                    sendStatus();
                 }}
             }};
             IntentFilter screenFilter = new IntentFilter();
@@ -143,7 +143,6 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
             screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
             registerReceiver(screenReceiver, screenFilter);
 
-            // Battery receiver
             batteryReceiver = new BroadcastReceiver() {{
                 @Override
                 public void onReceive(Context context, Intent intent) {{
@@ -152,23 +151,24 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
                     batteryLevel = (level * 100) / scale;
                     int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
                     charging = plugged != 0;
-                    sendStatus();
                 }}
             }};
             registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
 
             running = true;
-            connect();
-            scheduleStatusUpdates();
+            registerPhone();
+            startPolling();
+            startRegistering();
             scheduleAlarmRestart();
-            Log.i(TAG, "Serviciul de relay pornit");
+            Log.i(TAG, "Serviciul de relay pornit (PocketBase)");
         }}
 
         @Override
         public int onStartCommand(Intent intent, int flags, int startId) {{
             if (!running) {{
                 running = true;
-                connect();
+                registerPhone();
+                startPolling();
             }}
             return START_STICKY;
         }}
@@ -176,8 +176,8 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
         @Override
         public void onDestroy() {{
             running = false;
-            if (ws != null) ws.close(1000, "stop");
             handler.removeCallbacksAndMessages(null);
+            if (executor != null) executor.shutdownNow();
             if (screenReceiver != null) {{
                 try {{ unregisterReceiver(screenReceiver); }} catch (Exception e) {{}}
             }}
@@ -196,111 +196,534 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
         @Override
         public IBinder onBind(Intent intent) {{ return null; }}
 
-        // ---- WebSocket connection ----
+        // ---- HTTP helpers ----
 
-        private void connect() {{
-            if (!running) return;
-            Request req = new Request.Builder()
-                .url(URL)
-                .header("X-Device-Role", "phone")
-                .header("X-Device-Id", deviceId)
-                .header("X-Device-Model", Build.MANUFACTURER + " " + Build.MODEL)
-                .header("X-Screen-Width", String.valueOf(getResources().getDisplayMetrics().widthPixels))
-                .header("X-Screen-Height", String.valueOf(getResources().getDisplayMetrics().heightPixels))
-                .build();
-
-            ws = client.newWebSocket(req, new WebSocketListener() {{
-                @Override
-                public void onOpen(WebSocket webSocket, Response response) {{
-                    Log.i(TAG, "Conectat la server");
-                    backoff = 3000;
-                    sendInfo(webSocket);
-                    handler.post(() -> sendStatus());
+        private String httpGet(String urlStr) {{
+            try {{
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {{
+                    BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                    r.close();
+                    return sb.toString();
                 }}
+                Log.w(TAG, "GET " + urlStr + " -> " + code);
+            }} catch (Exception e) {{
+                Log.w(TAG, "GET eroare: " + e.getMessage());
+            }}
+            return null;
+        }}
 
-                @Override
-                public void onMessage(WebSocket webSocket, String text) {{
-                    Log.d(TAG, "Mesaj: " + text);
-                    handler.post(() -> handleCommand(text));
-                }}
+        private String httpPost(String urlStr, String json) {{
+            try {{
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                conn.setDoOutput(true);
+                OutputStream os = conn.getOutputStream();
+                os.write(json.getBytes("UTF-8"));
+                os.close();
+                int code = conn.getResponseCode();
+                BufferedReader r = new BufferedReader(new InputStreamReader(
+                    code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line);
+                r.close();
+                if (code >= 200 && code < 300) return sb.toString();
+                Log.w(TAG, "POST " + code + ": " + sb.toString());
+            }} catch (Exception e) {{
+                Log.w(TAG, "POST eroare: " + e.getMessage());
+            }}
+            return null;
+        }}
 
-                @Override
-                public void onFailure(WebSocket webSocket, Throwable t, Response response) {{
-                    Log.w(TAG, "Conexiune pierduta: " + t.getMessage());
-                    reconnect();
-                }}
+        private String httpPatch(String urlStr, String json) {{
+            try {{
+                HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setRequestMethod("PATCH");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                conn.setDoOutput(true);
+                OutputStream os = conn.getOutputStream();
+                os.write(json.getBytes("UTF-8"));
+                os.close();
+                int code = conn.getResponseCode();
+                BufferedReader r = new BufferedReader(new InputStreamReader(
+                    code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line);
+                r.close();
+                if (code >= 200 && code < 300) return sb.toString();
+                Log.w(TAG, "PATCH " + code + ": " + sb.toString());
+            }} catch (Exception e) {{
+                Log.w(TAG, "PATCH eroare: " + e.getMessage());
+            }}
+            return null;
+        }}
 
-                @Override
-                public void onClosed(WebSocket webSocket, int code, String reason) {{
-                    Log.i(TAG, "Deconectat: " + reason);
-                    reconnect();
+        private String nowISO() {{
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+            sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+            return sdf.format(new Date());
+        }}
+
+        // ---- Phone registration ----
+
+        private void registerPhone() {{
+            executor.execute(() -> {{
+                try {{
+                    String filter = URLEncoder.encode("(device_id='" + deviceId + "')", "UTF-8");
+                    String resp = httpGet(API + "/phones/records?filter=" + filter);
+                    if (resp == null) return;
+
+                    JSONObject body = new JSONObject(resp);
+                    JSONArray items = body.optJSONArray("items");
+
+                    JSONObject info = buildInfo();
+                    String model = Build.MANUFACTURER + " " + Build.MODEL;
+
+                    if (items != null && items.length() > 0) {{
+                        phoneRecordId = items.getJSONObject(0).getString("id");
+                        JSONObject upd = new JSONObject();
+                        upd.put("model", model);
+                        upd.put("info", info);
+                        upd.put("last_seen", nowISO());
+                        httpPatch(API + "/phones/records/" + phoneRecordId, upd.toString());
+                        Log.i(TAG, "Telefon actualizat: " + phoneRecordId);
+                    }} else {{
+                        JSONObject create = new JSONObject();
+                        create.put("device_id", deviceId);
+                        create.put("model", model);
+                        create.put("info", info);
+                        create.put("last_seen", nowISO());
+                        String res = httpPost(API + "/phones/records", create.toString());
+                        if (res != null) {{
+                            phoneRecordId = new JSONObject(res).getString("id");
+                            Log.i(TAG, "Telefon inregistrat: " + phoneRecordId);
+                        }}
+                    }}
+                }} catch (Exception e) {{
+                    Log.e(TAG, "registerPhone: " + e.getMessage());
                 }}
             }});
         }}
 
-        private void reconnect() {{
-            if (!running) return;
-            handler.postDelayed(() -> connect(), backoff);
-            backoff = Math.min(backoff * 2, 60000);
-        }}
-
-        private void sendInfo(WebSocket webSocket) {{
+        private JSONObject buildInfo() {{
+            JSONObject d = new JSONObject();
             try {{
-                JSONObject info = new JSONObject();
-                info.put("type", "info");
-                JSONObject data = new JSONObject();
-                data.put("model", Build.MODEL);
-                data.put("manufacturer", Build.MANUFACTURER);
-                data.put("android", Build.VERSION.RELEASE);
-                data.put("sdk", Build.VERSION.SDK_INT);
-                data.put("device_id", deviceId);
-                data.put("screenWidth", getResources().getDisplayMetrics().widthPixels);
-                data.put("screenHeight", getResources().getDisplayMetrics().heightPixels);
-                data.put("app", "relay-bridge-v2");
-                info.put("data", data);
-                webSocket.send(info.toString());
-            }} catch (Exception e) {{
-                Log.e(TAG, "Eroare sendInfo: " + e.getMessage());
-            }}
+                d.put("model", Build.MODEL);
+                d.put("manufacturer", Build.MANUFACTURER);
+                d.put("android", Build.VERSION.RELEASE);
+                d.put("sdk", Build.VERSION.SDK_INT);
+                d.put("battery", batteryLevel);
+                d.put("charging", charging);
+                d.put("wifi", getWifiName());
+                d.put("screen_on", screenOn);
+                d.put("volume", getVolumePercent());
+                d.put("audio_playing", audioPlaying);
+                d.put("screenWidth", getResources().getDisplayMetrics().widthPixels);
+                d.put("screenHeight", getResources().getDisplayMetrics().heightPixels);
+                long uptimeMin = (SystemClock.elapsedRealtime() - startTime) / 60000;
+                d.put("uptime_minutes", uptimeMin);
+                d.put("app", "relay-bridge-v3");
+                try {{
+                    StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
+                    long availMB = (stat.getAvailableBlocksLong() * stat.getBlockSizeLong()) / (1024 * 1024);
+                    d.put("storage_available_mb", availMB);
+                }} catch (Exception e) {{}}
+            }} catch (Exception e) {{}}
+            return d;
         }}
 
-        // ---- Status reporting ----
+        // ---- Periodic registration update ----
 
-        private void scheduleStatusUpdates() {{
+        private void startRegistering() {{
             handler.postDelayed(new Runnable() {{
                 @Override
                 public void run() {{
-                    if (running) {{
-                        sendStatus();
-                        handler.postDelayed(this, STATUS_INTERVAL);
-                    }}
+                    if (!running) return;
+                    registerPhone();
+                    handler.postDelayed(this, REGISTER_INTERVAL);
                 }}
-            }}, STATUS_INTERVAL);
+            }}, REGISTER_INTERVAL);
         }}
 
-        private void sendStatus() {{
-            if (ws == null) return;
-            try {{
-                JSONObject s = new JSONObject();
-                s.put("type", "status");
-                s.put("device_id", deviceId);
-                s.put("model", Build.MANUFACTURER + " " + Build.MODEL);
-                s.put("battery", batteryLevel);
-                s.put("charging", charging);
-                s.put("wifi", getWifiName());
-                s.put("screen_on", screenOn);
-                s.put("volume", getVolumePercent());
-                s.put("audio_playing", audioPlaying);
-                if (audioPlaying && currentAudioUrl.length() > 0) {{
-                    s.put("audio_url", currentAudioUrl);
+        // ---- Command polling ----
+
+        private void startPolling() {{
+            handler.postDelayed(new Runnable() {{
+                @Override
+                public void run() {{
+                    if (!running) return;
+                    pollCommands();
+                    handler.postDelayed(this, POLL_INTERVAL);
                 }}
-                long uptimeMin = (SystemClock.elapsedRealtime() - startTime) / 60000;
-                s.put("uptime_minutes", uptimeMin);
-                ws.send(s.toString());
+            }}, POLL_INTERVAL);
+        }}
+
+        private void pollCommands() {{
+            executor.execute(() -> {{
+                try {{
+                    String filter = URLEncoder.encode(
+                        "(device_id='" + deviceId + "' && status='pending')", "UTF-8");
+                    String resp = httpGet(API + "/commands/records?filter=" + filter + "&sort=created");
+                    if (resp == null) return;
+
+                    JSONObject body = new JSONObject(resp);
+                    JSONArray items = body.optJSONArray("items");
+                    if (items == null || items.length() == 0) return;
+
+                    for (int i = 0; i < items.length(); i++) {{
+                        JSONObject rec = items.getJSONObject(i);
+                        String recId = rec.getString("id");
+                        String cmd = rec.optString("cmd", "");
+                        JSONObject params = rec.optJSONObject("params");
+                        if (params == null) params = new JSONObject();
+
+                        Log.i(TAG, "Comanda: " + cmd + " (id=" + recId + ")");
+
+                        // Mark as running
+                        JSONObject upd = new JSONObject();
+                        upd.put("status", "running");
+                        httpPatch(API + "/commands/records/" + recId, upd.toString());
+
+                        // Execute on main thread and get result
+                        final String fCmd = cmd;
+                        final JSONObject fParams = params;
+                        final String fRecId = recId;
+                        handler.post(() -> {{
+                            JSONObject result = executeCommand(fCmd, fParams);
+                            // Update result on background thread
+                            executor.execute(() -> {{
+                                try {{
+                                    JSONObject done = new JSONObject();
+                                    done.put("status", "done");
+                                    done.put("result", result);
+                                    httpPatch(API + "/commands/records/" + fRecId, done.toString());
+                                }} catch (Exception e) {{
+                                    Log.e(TAG, "update result: " + e.getMessage());
+                                }}
+                            }});
+                        }});
+                    }}
+                }} catch (Exception e) {{
+                    Log.e(TAG, "pollCommands: " + e.getMessage());
+                }}
+            }});
+        }}
+
+        // ---- AlarmManager self-restart ----
+
+        private void scheduleAlarmRestart() {{
+            try {{
+                Intent intent = new Intent(this, RelayBridgeService.class);
+                PendingIntent pi = PendingIntent.getService(this, ALARM_REQ, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+                am.setRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + ALARM_INTERVAL, ALARM_INTERVAL, pi);
             }} catch (Exception e) {{
-                Log.e(TAG, "Eroare sendStatus: " + e.getMessage());
+                Log.e(TAG, "Eroare alarm: " + e.getMessage());
             }}
         }}
+
+        // ---- Command execution ----
+
+        private JSONObject executeCommand(String cmd, JSONObject params) {{
+            JSONObject result = new JSONObject();
+            try {{
+                switch (cmd) {{
+                    case "play_url":
+                        cmdPlayUrl(params.optString("url", ""), result);
+                        break;
+                    case "stop_audio":
+                        cmdStopAudio(result);
+                        break;
+                    case "play_tts":
+                        cmdPlayTts(params.optString("text", ""),
+                                   params.optString("lang", "ro"), result);
+                        break;
+                    case "open_url":
+                        cmdOpenUrl(params.optString("url", ""), result);
+                        break;
+                    case "open_app":
+                        cmdOpenApp(params.optString("package", ""), result);
+                        break;
+                    case "volume":
+                        cmdVolume(params.optString("direction", ""),
+                                  params.optInt("value", -1), result);
+                        break;
+                    case "phone_call":
+                        cmdPhoneCall(params.optString("number", ""), result);
+                        break;
+                    case "get_info":
+                        result = buildInfo();
+                        result.put("ok", true);
+                        break;
+                    case "open_settings":
+                        cmdOpenSettings(params.optString("page", "main"), result);
+                        break;
+                    case "list_apps":
+                        cmdListApps(result);
+                        break;
+                    case "media_control":
+                        cmdMediaControl(params.optString("action", ""), result);
+                        break;
+                    case "ping":
+                        result.put("ok", true);
+                        result.put("pong", nowISO());
+                        break;
+                    default:
+                        result.put("ok", false);
+                        result.put("error", "Comanda necunoscuta: " + cmd);
+                }}
+            }} catch (Exception e) {{
+                try {{
+                    result.put("ok", false);
+                    result.put("error", e.getMessage());
+                }} catch (Exception e2) {{}}
+            }}
+            return result;
+        }}
+
+        // ---- play_url ----
+
+        private void cmdPlayUrl(String url, JSONObject result) {{
+            try {{
+                if (url.isEmpty()) {{ result.put("ok", false); result.put("error", "URL lipsa"); return; }}
+                cmdStopAudio(new JSONObject());
+                mediaPlayer = new MediaPlayer();
+                mediaPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
+                mediaPlayer.setDataSource(url);
+                mediaPlayer.setOnPreparedListener(mp -> {{
+                    mp.start();
+                    audioPlaying = true;
+                    currentAudioUrl = url;
+                }});
+                mediaPlayer.setOnCompletionListener(mp -> {{
+                    audioPlaying = false;
+                    currentAudioUrl = "";
+                }});
+                mediaPlayer.setOnErrorListener((mp, what, extra) -> {{
+                    audioPlaying = false;
+                    currentAudioUrl = "";
+                    return true;
+                }});
+                mediaPlayer.prepareAsync();
+                result.put("ok", true);
+                result.put("event", "audio_preparing");
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- stop_audio ----
+
+        private void cmdStopAudio(JSONObject result) {{
+            if (mediaPlayer != null) {{
+                try {{
+                    if (mediaPlayer.isPlaying()) mediaPlayer.stop();
+                    mediaPlayer.release();
+                }} catch (Exception e) {{}}
+                mediaPlayer = null;
+            }}
+            audioPlaying = false;
+            currentAudioUrl = "";
+            try {{ result.put("ok", true); }} catch (Exception e) {{}}
+        }}
+
+        // ---- play_tts ----
+
+        private void cmdPlayTts(String text, String lang, JSONObject result) {{
+            try {{
+                if (text.isEmpty()) {{ result.put("ok", false); result.put("error", "Text lipsa"); return; }}
+                if (!ttsReady) {{ result.put("ok", false); result.put("error", "TTS nu e gata"); return; }}
+                tts.setLanguage(new Locale(lang));
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "relay_tts");
+                result.put("ok", true);
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- open_url ----
+
+        private void cmdOpenUrl(String url, JSONObject result) {{
+            try {{
+                if (url.isEmpty()) {{ result.put("ok", false); result.put("error", "URL lipsa"); return; }}
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                result.put("ok", true);
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- open_app ----
+
+        private void cmdOpenApp(String packageName, JSONObject result) {{
+            try {{
+                if (packageName.isEmpty()) {{ result.put("ok", false); result.put("error", "Package lipsa"); return; }}
+                Intent i = getPackageManager().getLaunchIntentForPackage(packageName);
+                if (i != null) {{
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    result.put("ok", true);
+                }} else {{
+                    result.put("ok", false);
+                    result.put("error", "Aplicatia nu exista: " + packageName);
+                }}
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- volume ----
+
+        private void cmdVolume(String direction, int value, JSONObject result) {{
+            try {{
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                switch (direction) {{
+                    case "up":
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                        break;
+                    case "down":
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+                        break;
+                    case "set":
+                        if (value >= 0 && value <= 100) {{
+                            int vol = (value * max) / 100;
+                            am.setStreamVolume(AudioManager.STREAM_MUSIC, vol, AudioManager.FLAG_SHOW_UI);
+                        }}
+                        break;
+                }}
+                result.put("ok", true);
+                result.put("volume", getVolumePercent());
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- phone_call ----
+
+        private void cmdPhoneCall(String number, JSONObject result) {{
+            try {{
+                if (number.isEmpty()) {{ result.put("ok", false); result.put("error", "Numar lipsa"); return; }}
+                Intent i = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + number));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                result.put("ok", true);
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- open_settings ----
+
+        private void cmdOpenSettings(String page, JSONObject result) {{
+            try {{
+                String action;
+                switch (page) {{
+                    case "accessibility":
+                        action = Settings.ACTION_ACCESSIBILITY_SETTINGS;
+                        break;
+                    case "overlay":
+                        action = Settings.ACTION_MANAGE_OVERLAY_PERMISSION;
+                        break;
+                    case "wifi":
+                        action = Settings.ACTION_WIFI_SETTINGS;
+                        break;
+                    case "bluetooth":
+                        action = Settings.ACTION_BLUETOOTH_SETTINGS;
+                        break;
+                    case "battery":
+                        action = Settings.ACTION_BATTERY_SAVER_SETTINGS;
+                        break;
+                    default:
+                        action = Settings.ACTION_SETTINGS;
+                        break;
+                }}
+                Intent i = new Intent(action);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                result.put("ok", true);
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- list_apps ----
+
+        private void cmdListApps(JSONObject result) {{
+            try {{
+                PackageManager pm = getPackageManager();
+                Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+                mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> apps = pm.queryIntentActivities(mainIntent, 0);
+
+                JSONArray list = new JSONArray();
+                for (ResolveInfo ri : apps) {{
+                    JSONObject app = new JSONObject();
+                    app.put("package", ri.activityInfo.packageName);
+                    app.put("label", ri.loadLabel(pm).toString());
+                    list.put(app);
+                }}
+                result.put("ok", true);
+                result.put("apps", list);
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- media_control ----
+
+        private void cmdMediaControl(String action, JSONObject result) {{
+            try {{
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                int keyCode;
+                switch (action) {{
+                    case "play":
+                        keyCode = KeyEvent.KEYCODE_MEDIA_PLAY;
+                        break;
+                    case "pause":
+                        keyCode = KeyEvent.KEYCODE_MEDIA_PAUSE;
+                        break;
+                    case "next":
+                        keyCode = KeyEvent.KEYCODE_MEDIA_NEXT;
+                        break;
+                    case "prev":
+                        keyCode = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+                        break;
+                    default:
+                        keyCode = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+                        break;
+                }}
+                KeyEvent downEvent = new KeyEvent(KeyEvent.ACTION_DOWN, keyCode);
+                KeyEvent upEvent = new KeyEvent(KeyEvent.ACTION_UP, keyCode);
+                am.dispatchMediaKeyEvent(downEvent);
+                am.dispatchMediaKeyEvent(upEvent);
+                result.put("ok", true);
+            }} catch (Exception e) {{
+                try {{ result.put("ok", false); result.put("error", e.getMessage()); }} catch (Exception e2) {{}}
+            }}
+        }}
+
+        // ---- Helpers ----
 
         private String getWifiName() {{
             try {{
@@ -329,363 +752,6 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
             }}
         }}
 
-        // ---- AlarmManager self-restart ----
-
-        private void scheduleAlarmRestart() {{
-            try {{
-                Intent intent = new Intent(this, RelayBridgeService.class);
-                PendingIntent pi = PendingIntent.getService(this, ALARM_REQ, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-                AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
-                am.setRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + ALARM_INTERVAL, ALARM_INTERVAL, pi);
-            }} catch (Exception e) {{
-                Log.e(TAG, "Eroare alarm: " + e.getMessage());
-            }}
-        }}
-
-        // ---- Command handling ----
-
-        private void handleCommand(String json) {{
-            try {{
-                JSONObject msg = new JSONObject(json);
-                String cmd = msg.optString("cmd", "");
-                if (cmd.isEmpty()) {{
-                    // Check legacy commands
-                    if (msg.optString("type", "").equals("command")) {{
-                        cmd = msg.optString("cmd", "");
-                    }}
-                    if (cmd.isEmpty()) return;
-                }}
-
-                switch (cmd) {{
-                    case "play_url":
-                        cmdPlayUrl(msg.optString("url", ""));
-                        break;
-                    case "stop_audio":
-                        cmdStopAudio();
-                        break;
-                    case "play_tts":
-                        cmdPlayTts(msg.optString("text", ""), msg.optString("lang", "ro"));
-                        break;
-                    case "open_url":
-                        cmdOpenUrl(msg.optString("url", ""));
-                        break;
-                    case "open_app":
-                        cmdOpenApp(msg.optString("package", ""));
-                        break;
-                    case "volume":
-                        cmdVolume(msg.optString("direction", ""), msg.optInt("value", -1));
-                        break;
-                    case "phone_call":
-                        cmdPhoneCall(msg.optString("number", ""));
-                        break;
-                    case "get_info":
-                        cmdGetInfo();
-                        break;
-                    case "open_settings":
-                        cmdOpenSettings(msg.optString("page", "main"));
-                        break;
-                    case "list_apps":
-                        cmdListApps();
-                        break;
-                    case "media_control":
-                        cmdMediaControl(msg.optString("action", ""));
-                        break;
-                    case "ping":
-                        if (ws != null) ws.send("{{\\"type\\":\\"pong\\"}}");
-                        break;
-                    default:
-                        sendReply("unknown_cmd", "Comanda necunoscuta: " + cmd);
-                }}
-            }} catch (Exception e) {{
-                Log.e(TAG, "Eroare comanda: " + e.getMessage());
-                sendReply("error", e.getMessage());
-            }}
-        }}
-
-        private void sendReply(String event, String message) {{
-            if (ws == null) return;
-            try {{
-                JSONObject r = new JSONObject();
-                r.put("type", "reply");
-                r.put("device_id", deviceId);
-                r.put("event", event);
-                r.put("message", message);
-                ws.send(r.toString());
-            }} catch (Exception e) {{}}
-        }}
-
-        // ---- play_url ----
-
-        private void cmdPlayUrl(String url) {{
-            if (url.isEmpty()) {{ sendReply("error", "URL lipsa"); return; }}
-            try {{
-                cmdStopAudio();
-                mediaPlayer = new MediaPlayer();
-                mediaPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
-                mediaPlayer.setDataSource(url);
-                mediaPlayer.setOnPreparedListener(mp -> {{
-                    mp.start();
-                    audioPlaying = true;
-                    currentAudioUrl = url;
-                    sendReply("audio_started", url);
-                    sendStatus();
-                }});
-                mediaPlayer.setOnCompletionListener(mp -> {{
-                    audioPlaying = false;
-                    currentAudioUrl = "";
-                    sendReply("audio_completed", url);
-                    sendStatus();
-                }});
-                mediaPlayer.setOnErrorListener((mp, what, extra) -> {{
-                    audioPlaying = false;
-                    currentAudioUrl = "";
-                    sendReply("audio_error", "what=" + what + " extra=" + extra);
-                    sendStatus();
-                    return true;
-                }});
-                mediaPlayer.prepareAsync();
-                sendReply("audio_preparing", url);
-            }} catch (Exception e) {{
-                sendReply("error", "play_url: " + e.getMessage());
-            }}
-        }}
-
-        // ---- stop_audio ----
-
-        private void cmdStopAudio() {{
-            if (mediaPlayer != null) {{
-                try {{
-                    if (mediaPlayer.isPlaying()) mediaPlayer.stop();
-                    mediaPlayer.release();
-                }} catch (Exception e) {{}}
-                mediaPlayer = null;
-            }}
-            audioPlaying = false;
-            currentAudioUrl = "";
-            sendReply("audio_stopped", "");
-            sendStatus();
-        }}
-
-        // ---- play_tts ----
-
-        private void cmdPlayTts(String text, String lang) {{
-            if (text.isEmpty()) {{ sendReply("error", "Text lipsa"); return; }}
-            if (!ttsReady) {{ sendReply("error", "TTS nu e gata"); return; }}
-            try {{
-                tts.setLanguage(new Locale(lang));
-                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "relay_tts");
-                sendReply("tts_started", text);
-            }} catch (Exception e) {{
-                sendReply("error", "play_tts: " + e.getMessage());
-            }}
-        }}
-
-        // ---- open_url ----
-
-        private void cmdOpenUrl(String url) {{
-            if (url.isEmpty()) {{ sendReply("error", "URL lipsa"); return; }}
-            try {{
-                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                sendReply("url_opened", url);
-            }} catch (Exception e) {{
-                sendReply("error", "open_url: " + e.getMessage());
-            }}
-        }}
-
-        // ---- open_app ----
-
-        private void cmdOpenApp(String packageName) {{
-            if (packageName.isEmpty()) {{ sendReply("error", "Package lipsa"); return; }}
-            try {{
-                Intent i = getPackageManager().getLaunchIntentForPackage(packageName);
-                if (i != null) {{
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                    sendReply("app_opened", packageName);
-                }} else {{
-                    sendReply("error", "Aplicatia nu exista: " + packageName);
-                }}
-            }} catch (Exception e) {{
-                sendReply("error", "open_app: " + e.getMessage());
-            }}
-        }}
-
-        // ---- volume ----
-
-        private void cmdVolume(String direction, int value) {{
-            try {{
-                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                switch (direction) {{
-                    case "up":
-                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
-                            AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
-                        break;
-                    case "down":
-                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
-                            AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
-                        break;
-                    case "set":
-                        if (value >= 0 && value <= 100) {{
-                            int vol = (value * max) / 100;
-                            am.setStreamVolume(AudioManager.STREAM_MUSIC, vol, AudioManager.FLAG_SHOW_UI);
-                        }}
-                        break;
-                }}
-                sendReply("volume_set", String.valueOf(getVolumePercent()));
-                sendStatus();
-            }} catch (Exception e) {{
-                sendReply("error", "volume: " + e.getMessage());
-            }}
-        }}
-
-        // ---- phone_call ----
-
-        private void cmdPhoneCall(String number) {{
-            if (number.isEmpty()) {{ sendReply("error", "Numar lipsa"); return; }}
-            try {{
-                Intent i = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + number));
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                sendReply("dialer_opened", number);
-            }} catch (Exception e) {{
-                sendReply("error", "phone_call: " + e.getMessage());
-            }}
-        }}
-
-        // ---- get_info ----
-
-        private void cmdGetInfo() {{
-            try {{
-                JSONObject info = new JSONObject();
-                info.put("type", "reply");
-                info.put("event", "device_info");
-                info.put("device_id", deviceId);
-
-                JSONObject d = new JSONObject();
-                d.put("model", Build.MODEL);
-                d.put("manufacturer", Build.MANUFACTURER);
-                d.put("android_version", Build.VERSION.RELEASE);
-                d.put("sdk", Build.VERSION.SDK_INT);
-                d.put("battery", batteryLevel);
-                d.put("charging", charging);
-                d.put("wifi", getWifiName());
-                d.put("screen_on", screenOn);
-                d.put("volume", getVolumePercent());
-
-                // Available storage
-                try {{
-                    StatFs stat = new StatFs(Environment.getDataDirectory().getPath());
-                    long availMB = (stat.getAvailableBlocksLong() * stat.getBlockSizeLong()) / (1024 * 1024);
-                    d.put("storage_available_mb", availMB);
-                }} catch (Exception e) {{}}
-
-                info.put("data", d);
-                if (ws != null) ws.send(info.toString());
-            }} catch (Exception e) {{
-                sendReply("error", "get_info: " + e.getMessage());
-            }}
-        }}
-
-        // ---- open_settings ----
-
-        private void cmdOpenSettings(String page) {{
-            try {{
-                String action;
-                switch (page) {{
-                    case "accessibility":
-                        action = Settings.ACTION_ACCESSIBILITY_SETTINGS;
-                        break;
-                    case "overlay":
-                        action = Settings.ACTION_MANAGE_OVERLAY_PERMISSION;
-                        break;
-                    case "wifi":
-                        action = Settings.ACTION_WIFI_SETTINGS;
-                        break;
-                    case "bluetooth":
-                        action = Settings.ACTION_BLUETOOTH_SETTINGS;
-                        break;
-                    case "battery":
-                        action = Settings.ACTION_BATTERY_SAVER_SETTINGS;
-                        break;
-                    default:
-                        action = Settings.ACTION_SETTINGS;
-                        break;
-                }}
-                Intent i = new Intent(action);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                sendReply("settings_opened", page);
-            }} catch (Exception e) {{
-                sendReply("error", "open_settings: " + e.getMessage());
-            }}
-        }}
-
-        // ---- list_apps ----
-
-        private void cmdListApps() {{
-            try {{
-                PackageManager pm = getPackageManager();
-                Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
-                mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
-                List<ResolveInfo> apps = pm.queryIntentActivities(mainIntent, 0);
-
-                JSONObject reply = new JSONObject();
-                reply.put("type", "reply");
-                reply.put("event", "app_list");
-                reply.put("device_id", deviceId);
-
-                JSONArray list = new JSONArray();
-                for (ResolveInfo ri : apps) {{
-                    JSONObject app = new JSONObject();
-                    app.put("package", ri.activityInfo.packageName);
-                    app.put("label", ri.loadLabel(pm).toString());
-                    list.put(app);
-                }}
-                reply.put("apps", list);
-                if (ws != null) ws.send(reply.toString());
-            }} catch (Exception e) {{
-                sendReply("error", "list_apps: " + e.getMessage());
-            }}
-        }}
-
-        // ---- media_control ----
-
-        private void cmdMediaControl(String action) {{
-            try {{
-                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-                int keyCode;
-                switch (action) {{
-                    case "play":
-                        keyCode = KeyEvent.KEYCODE_MEDIA_PLAY;
-                        break;
-                    case "pause":
-                        keyCode = KeyEvent.KEYCODE_MEDIA_PAUSE;
-                        break;
-                    case "next":
-                        keyCode = KeyEvent.KEYCODE_MEDIA_NEXT;
-                        break;
-                    case "prev":
-                        keyCode = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
-                        break;
-                    default:
-                        keyCode = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
-                        break;
-                }}
-                KeyEvent downEvent = new KeyEvent(KeyEvent.ACTION_DOWN, keyCode);
-                KeyEvent upEvent = new KeyEvent(KeyEvent.ACTION_UP, keyCode);
-                am.dispatchMediaKeyEvent(downEvent);
-                am.dispatchMediaKeyEvent(upEvent);
-                sendReply("media_control", action);
-            }} catch (Exception e) {{
-                sendReply("error", "media_control: " + e.getMessage());
-            }}
-        }}
-
         // ---- Notification ----
 
         private void createChannel() {{
@@ -709,7 +775,7 @@ RELAY_URL = 'wss://acm-core.taila87b4f.ts.net/relay/ws'
         }}
     }}
 '''))
-print(f'{pkg_dir / "RelayBridgeService.java"}: serviciu de relay creat')
+print(f'{pkg_dir / "RelayBridgeService.java"}: serviciu de relay creat (PocketBase)')
 
 # ---- 2. RelayUpdateReceiver.java ----
 (pkg_dir / 'RelayUpdateReceiver.java').write_text(textwrap.dedent(f'''\
@@ -776,26 +842,24 @@ if 'RelayUpdateReceiver' not in xml:
 man.write_text(xml)
 print(f'{man}: permisiuni si componente relay adaugate')
 
-# ---- 4. Adauga OkHttp in build.gradle ----
+# ---- 4. OkHttp NU mai e necesar (folosim HttpURLConnection) ----
+# Dar il lasam daca exista deja, nu strica
 bg = root / 'app/build.gradle'
 txt = bg.read_text()
 if 'okhttp' not in txt:
-    txt = txt.replace("implementation project(':capacitor-android')",
-                       "implementation project(':capacitor-android')\n    implementation 'com.squareup.okhttp3:okhttp:4.12.0'")
-    bg.write_text(txt)
-    print(f'{bg}: OkHttp adaugat')
+    # Nu mai adaugam OkHttp - nu e necesar
+    pass
 
 # ---- 5. Porneste serviciul si din MainActivity (cand jocul e deschis) ----
 act = acts[0]
 act_txt = act.read_text()
 if 'RelayBridgeService' not in act_txt:
-    # Adauga import si startService in onCreate
     act_txt = act_txt.replace('import com.getcapacitor.BridgeActivity;',
         'import com.getcapacitor.BridgeActivity;\nimport android.content.Intent;')
     act_txt = act_txt.replace('immersive();',
         'immersive();\n        // relay bridge\n        Intent relay = new Intent(this, RelayBridgeService.class);\n        if (android.os.Build.VERSION.SDK_INT >= 26) startForegroundService(relay); else startService(relay);',
-        1)  # only first occurrence (onCreate)
+        1)
     act.write_text(act_txt)
     print(f'{act}: pornire serviciu relay din MainActivity')
 
-print('--- Relay patch complet ---')
+print('--- Relay patch complet (PocketBase) ---')

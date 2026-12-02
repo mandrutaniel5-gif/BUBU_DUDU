@@ -578,12 +578,27 @@ export function openFair(s: S) {
   s.playScene('fair', true);
 }
 export function fairDone(s: S) { if (st(s, 'fairDone')) return; s.op({ k: 'stat', key: 'fairDone', delta: 1 }); s.op({ k: 'money', delta: 300 }); s.log($t('Standul „Bubu & Dudu” a fost vedeta târgului orașului! +300 lei 🎪')); }
-/** supermarketul cumpara produsele de la ferma */
+/** supermarketul cumpara produsele de la ferma. 1.17.1: alegi produsul si cate bucati (1 / 5 / 10 / tot), ca la magazinul vostru
+ *  (raport 29.11: „la supermarket nu alegi ce poti sa vinzi, vinzi tot”) */
+const FARM_CITY = ['egg', 'milk', 'cheese', 'honey', 'wool', 'grain', 'corn', 'sunseed'];
+let cityQty = 5;
 export function sellFarmCity(s: S) {
-  let n = 0, lei = 0;
-  for (const k of ['egg', 'milk', 'cheese', 'honey', 'wool', 'grain', 'corn', 'sunseed']) { const q = res(s, k); if (!q) continue; s.op({ k: 'res', res: k, delta: -q }); n += q; lei += Math.round(q * SHOP_ITEMS[k].price * 1.2); }
-  if (!n) { s.hud.toast($t('N-aveți produse de la fermă (ouă, lapte, brânză, miere, lână, grâne)')); Sfx.play('bad'); return; }
-  s.op({ k: 'money', delta: lei }); s.op({ k: 'stat', key: 'citySold', delta: n }); Sfx.play('register'); s.hud.toast($t('🛒 Supermarketul a cumpărat {0} produse: +{1} lei', n, lei));
+  if (!FARM_CITY.some(k => res(s, k))) { s.hud.toast($t('N-aveți produse de la fermă (ouă, lapte, brânză, miere, lână, grâne)')); Sfx.play('bad'); return; }
+  const unit = (k: string) => Math.round(SHOP_ITEMS[k].price * 1.2);
+  const items = FARM_CITY.map(k => { const it = SHOP_ITEMS[k], have = res(s, k);
+    return `<button data-sellk="${k}" class="${have ? '' : 'poor'}"><span>${it.icon}</span><b>${it.label}</b><small>${$t('ai {0} · {1} lei bucata', have, unit(k))}</small></button>`; }).join('');
+  const m = s.hud.modal(`<h3>${$t('🛒 Supermarketul cumpără')}</h3><p class="sub">${$t('Alege produsul și câte bucăți vinzi.')}</p>
+    <div class="tabs shopq"><span class="shopq-l">${$t('Câte:')}</span>${[1, 5, 10, 0].map(q => `<button data-q="${q}" class="${cityQty === q ? 'on' : ''}">${q || $t('Tot')}</button>`).join('')}</div>
+    <div class="shop">${items}</div>`);
+  m.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => { cityQty = +(b as HTMLElement).dataset.q!; Sfx.play('click'); sellFarmCity(s); }));
+  m.querySelectorAll('[data-sellk]').forEach(b => b.addEventListener('click', () => {
+    const k = (b as HTMLElement).dataset.sellk!, have = res(s, k), n = cityQty ? Math.min(cityQty, have) : have;
+    if (!n) { s.hud.toast($t('Nu ai produsul ăsta')); Sfx.play('bad'); return; }
+    const lei = n * unit(k);
+    s.op({ k: 'res', res: k, delta: -n }); s.op({ k: 'money', delta: lei }); s.op({ k: 'stat', key: 'citySold', delta: n });
+    Sfx.play('register'); s.hud.toast($t('🛒 Supermarketul a cumpărat {0} produse: +{1} lei', n, lei));
+    if (FARM_CITY.some(q => res(s, q))) sellFarmCity(s); else s.hud.closeModal();
+  }));
 }
 
 // ====================================================================== NUNTA (Capitolul 8)

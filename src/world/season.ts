@@ -20,25 +20,28 @@ export function lightning(t: number, lv: number): { a: number; n: number; since:
 /** furtuna: cer intunecat, ploaie in rafale piezise, fulgere (cu traznetul desenat) */
 function drawStorm(c: CanvasRenderingContext2D, W: number, H: number, t: number, lv: number) {
   c.fillStyle = `rgba(28,36,64,${0.34 * lv})`; c.fillRect(0, 0, W, H);
+  // 1.17.1: mai putine linii (pe unele telefoane ploaia sacada jocul), capete drepte, o singura trasare
   const gust = 0.75 + 0.25 * Math.sin(t * 0.7) + 0.15 * Math.sin(t * 2.3), dx = 7 * gust, dy = 20;
-  c.strokeStyle = `rgba(205,222,255,${0.38 + 0.25 * lv})`; c.lineWidth = 1.3; c.lineCap = 'round'; c.beginPath();
-  const n = Math.round(70 + 150 * lv);
+  c.strokeStyle = `rgba(205,222,255,${0.42 + 0.25 * lv})`; c.lineWidth = 1.4; c.lineCap = 'butt'; c.beginPath();
+  const n = Math.round(45 + 65 * lv);
   for (let i = 0; i < n; i++) {
     const sp = 520 + rnd(i + 40) * 260, y = (rnd(i + 900) * (H + 60) + t * sp) % (H + 60) - 30, x = ((rnd(i) * (W + 120) + t * sp * dx / dy) % (W + 120)) - 60;
-    const len = 0.55 + rnd(i + 7) * 0.5; c.moveTo(x, y); c.lineTo(x + dx * len, y + dy * len);
+    const len = 0.7 + rnd(i + 7) * 0.5; c.moveTo(x, y); c.lineTo(x + dx * len, y + dy * len);
   }
   c.stroke();
   // stropi pe jos
   c.strokeStyle = `rgba(225,236,255,${0.45 * lv})`; c.lineWidth = 1;
-  for (let i = 0; i < 26 * lv; i++) { const ph = (t * 2.2 + rnd(i + 77)) % 1, x = rnd(i * 3 + Math.floor(t * 2.2 + rnd(i + 77))) * W, y = H * 0.25 + rnd(i * 5 + Math.floor(t * 2.2 + rnd(i + 77))) * H * 0.75, r = 2 + ph * 7; c.globalAlpha = 1 - ph; c.beginPath(); c.ellipse(x, y, r, r * 0.4, 0, 0, 7); c.stroke(); }
+  for (let i = 0; i < 14 * lv; i++) { const ph = (t * 2.2 + rnd(i + 77)) % 1, x = rnd(i * 3 + Math.floor(t * 2.2 + rnd(i + 77))) * W, y = H * 0.25 + rnd(i * 5 + Math.floor(t * 2.2 + rnd(i + 77))) * H * 0.75, r = 2 + ph * 7; c.globalAlpha = 1 - ph; c.beginPath(); c.ellipse(x, y, r, r * 0.4, 0, 0, 7); c.stroke(); }
   c.globalAlpha = 1;
   const L = lightning(t, lv);
   if (L.a > 0) {
     c.fillStyle = `rgba(235,240,255,${0.55 * L.a})`; c.fillRect(0, 0, W, H);
-    if (L.since < 0.3) { // traznetul: o linie franta din cer
-      let x = W * (0.15 + rnd(L.n + 0.9) * 0.7), y = -5; c.strokeStyle = `rgba(255,255,240,${L.a})`; c.lineWidth = 3; c.shadowColor = '#bcd4ff'; c.shadowBlur = 14; c.beginPath(); c.moveTo(x, y);
-      for (let k = 0; k < 7; k++) { x += (rnd(L.n * 13 + k) - 0.5) * 60; y += H * 0.07 + rnd(L.n + k * 7) * H * 0.04; c.lineTo(x, y); }
-      c.stroke(); c.shadowBlur = 0;
+    if (L.since < 0.3) { // traznetul: o linie franta din cer (halou = o linie mai groasa, transparenta; fara shadowBlur, scump pe telefoane)
+      let x = W * (0.15 + rnd(L.n + 0.9) * 0.7), y = -5; const pts: [number, number][] = [[x, y]];
+      for (let q = 0; q < 7; q++) { x += (rnd(L.n * 13 + q) - 0.5) * 60; y += H * 0.07 + rnd(L.n + q * 7) * H * 0.04; pts.push([x, y]); }
+      for (const [lw, col] of [[10, `rgba(188,212,255,${0.35 * L.a})`], [3, `rgba(255,255,240,${L.a})`]] as [number, string][]) {
+        c.strokeStyle = col; c.lineWidth = lw; c.lineJoin = 'round'; c.beginPath(); pts.forEach(([px, py], i) => i ? c.lineTo(px, py) : c.moveTo(px, py)); c.stroke();
+      }
     }
   }
 }
