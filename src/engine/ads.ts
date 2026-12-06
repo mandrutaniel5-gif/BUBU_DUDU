@@ -11,7 +11,7 @@ import { Sfx } from './sfx';
 import { $t } from '../i18n';
 
 /** reclame adevarate (dupa aprobarea AdMob, cu aplicatia publica pe Google Play); pana atunci reclamele de test ale Google */
-const REAL = false;
+const REAL = true;
 const ID = REAL
   ? { rewarded: 'ca-app-pub-6912029136609798/1945420217', interstitial: 'ca-app-pub-6912029136609798/4052708804' }
   : { rewarded: 'ca-app-pub-3940256099942544/5224354917', interstitial: 'ca-app-pub-3940256099942544/1033173712' };
