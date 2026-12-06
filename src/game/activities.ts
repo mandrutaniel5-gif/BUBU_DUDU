@@ -35,7 +35,7 @@ export const ACTIVITIES: Record<string, Activity> = {
   mine: { id: 'mine', anim: 'act_scrub', dur: 4, needs: { fun: 6, energy: -1 }, text: $t('Piatră! 🪨'), minigame: 'mine' },
   pick: { id: 'pick', anim: 'act_garden', dur: 2.5, needs: { fun: 4, love: 2 }, text: $t('Flori pentru iubire 🌸') },
   swing: { id: 'swing', anim: 'act_sit', dur: 7, needs: { fun: 22, love: 10 }, text: $t('Hușca-hușca! 🎠') },
-  gazebo: { id: 'gazebo', anim: 'love', dur: 2.6, needs: { love: 20, fun: 6 }, text: $t('Momentul nostru în foișor 💞') },
+  gazebo: { id: 'gazebo', anim: 'act_sit', place: 'bench', dur: 6, needs: { love: 20, fun: 6 }, text: $t('Momentul nostru în foișor 💞') }, // 1.17.1: stau pe banca foisorului (inainte: in picioare langa el)
   addwood: { id: 'addwood', anim: 'act_scrub', dur: 1.6, needs: { warmth: 4 }, text: $t('Trosc-pocnesc 🔥') },
   lightfire: { id: 'lightfire', anim: 'kiss', dur: 2, needs: { warmth: 6, fun: 4 }, text: $t('Ne e cald! 🔥'), minigame: 'fire' },
   mow: { id: 'mow', anim: 'act_scrub', dur: 5, needs: { fun: 6, energy: -2, hygiene: -6 }, text: $t('Miroase a iarbă tunsă 🌾'), minigame: 'mow' },

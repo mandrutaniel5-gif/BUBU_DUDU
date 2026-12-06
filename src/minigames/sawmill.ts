@@ -62,7 +62,7 @@ export class SawmillGame extends Panel {
   vasile: Actor;
   sellN = 0;
   /** lemnele care zboara spre cantar (vanzarea in curs) */
-  carrying: { n: number; done: number; t: number; price: number } | null = null;
+  carrying: { n: number; done: number; t: number; price: number; vis: number } | null = null; // vis: cate lemne zboara de fapt (1.17.1: cel mult 10)
   fly: FlyLog[] = [];
   onScale = 0; needle = 0; coins = 0;
   hits: { id: string; x: number; y: number; w: number; h: number }[] = [];
@@ -99,7 +99,7 @@ export class SawmillGame extends Panel {
     const n = Math.min(this.sellN, this.leftToday(), this.spare());
     if (n <= 0 && !this.leftToday() && Ads.can()) { void this.adUnlimited(); return; }
     if (n <= 0) { this.say(this.leftToday() ? $t('Păstrează {0} lemne pentru sobă 🔥', KEEP_WOOD) : $t('Am cumpărat destule azi. Vino mâine! 🙂')); Sfx.play('bad'); return; }
-    this.carrying = { n, done: 0, t: 0, price: this.price() };
+    this.carrying = { n, done: 0, t: 0, price: this.price(), vis: Math.min(n, 10) };
     this.hero.play('act_carry');
   }
   /** limita zilei e atinsa: o reclama scurta si azi iti cumpara tot */
@@ -186,10 +186,11 @@ export class SawmillGame extends Panel {
     if (c) {
       c.t += dt;
       // un lemn la 0,32 s: zboara de pe gramada pe cantar, cu bufnitura
-      if (c.done + this.fly.length < c.n && c.t > (c.done + this.fly.length) * 0.32) this.fly.push({ t: 0, i: c.done + this.fly.length });
+      // 1.17.1 (raport 29.11 „dureaza prea mult”): cel mult 10 lemne zboara, fiecare valoreaza n/10; totul in ~3 s
+      if (c.done + this.fly.length < c.vis && c.t > (c.done + this.fly.length) * 0.3) this.fly.push({ t: 0, i: c.done + this.fly.length });
       for (const f of this.fly) f.t += dt * 2.6;
-      while (this.fly.length && this.fly[0].t >= 1) { this.fly.shift(); c.done++; this.onScale++; Sfx.play('wood_drop', { vol: 0.6, rate: 0.9 + Math.random() * 0.2 }); this.fx.burst('puff', this.W * 0.36, this.H * 0.6, 4, 3, 50, { max: 0.4, size: 0.4 }); }
-      if (c.done >= c.n && !this.fly.length && c.t > c.n * 0.32 + 0.5) this.finishSell();
+      while (this.fly.length && this.fly[0].t >= 1) { this.fly.shift(); c.done++; this.onScale += c.n / c.vis; Sfx.play('wood_drop', { vol: 0.6, rate: 0.9 + Math.random() * 0.2 }); this.fx.burst('puff', this.W * 0.36, this.H * 0.6, 4, 3, 50, { max: 0.4, size: 0.4 }); }
+      if (c.done >= c.vis && !this.fly.length && c.t > c.vis * 0.3 + 0.5) this.finishSell();
     }
     const s = this.saw;
     if (s && s.i < s.logs) {
@@ -279,7 +280,7 @@ export class SawmillGame extends Panel {
     fillTextIcons(ctx, $t('Mai cumpăr azi: {0} lemne', this.leftToday()), bx + 12, by + bh * 0.56, 13);
     ctx.fillStyle = '#ffd6e4'; fillTextIcons(ctx, $t('Scânduri: {0} lei · comenzi: mai mult', PLANK_PRICE), bx + 12, by + bh * 0.8, 13);
     // gramada ta de lemne (stanga), cantarul, Nea Vasile, tu
-    const pileX = W * 0.1, pileY = gy + H * 0.02, wood = this.res('wood') - (this.carrying ? this.carrying.done + this.fly.length : 0);
+    const pileX = W * 0.1, pileY = gy + H * 0.02, wood = this.res('wood') - (this.carrying ? Math.round((this.carrying.done + this.fly.length) * this.carrying.n / this.carrying.vis) : 0);
     for (let i = 0; i < Math.min(15, wood); i++) { const r = Math.floor(i / 5), k = i % 5; const x = pileX + k * 14 + r * 7 - 30, y = pileY - r * 11; ctx.fillStyle = i < KEEP_WOOD ? '#8a5d32' : '#a0703f'; ctx.strokeStyle = O; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y, 8, 7, 0, 0, 7); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#e7c08f'; ctx.beginPath(); ctx.ellipse(x, y, 4, 3.4, 0, 0, 7); ctx.fill(); }
     ctx.font = '800 12px "Baloo 2", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = O; { const t = `🪵 ${nWood(this.res('wood'))} · 📏 ${nPlanks(this.res('plank'))}`; const tw = ctx.measureText(t).width + 28; fillTextIcons(ctx, t, Math.max(tw / 2 + 6, pileX + 4), pileY + 22, 12); }
     // cantarul: platforma, stalpul cu cadranul, acul
@@ -289,13 +290,13 @@ export class SawmillGame extends Panel {
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(scX + 48, scY - 82, 20, 0, 7); ctx.fill(); ctx.stroke();
     for (let i = 0; i <= 6; i++) { const a = Math.PI * (0.8 + i / 6 * 1.4); ctx.strokeStyle = O; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(scX + 48 + Math.cos(a) * 14, scY - 82 + Math.sin(a) * 14); ctx.lineTo(scX + 48 + Math.cos(a) * 18, scY - 82 + Math.sin(a) * 18); ctx.stroke(); }
     { const a = Math.PI * (0.8 + this.needle * 1.4) + Math.sin(this.t * 20) * 0.02 * this.needle; ctx.strokeStyle = '#e63946'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(scX + 48, scY - 82); ctx.lineTo(scX + 48 + Math.cos(a) * 15, scY - 82 + Math.sin(a) * 15); ctx.stroke(); }
-    for (let i = 0; i < this.onScale; i++) { const r = Math.floor(i / 6), k = i % 6; const x = scX - 36 + k * 13 + r * 6, y = scY - 14 - r * 11; ctx.fillStyle = '#a0703f'; ctx.strokeStyle = O; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y, 7, 6, 0, 0, 7); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#e7c08f'; ctx.beginPath(); ctx.ellipse(x, y, 3.5, 3, 0, 0, 7); ctx.fill(); }
+    for (let i = 0; i < Math.min(18, Math.round(this.onScale)); i++) { const r = Math.floor(i / 6), k = i % 6; const x = scX - 36 + k * 13 + r * 6, y = scY - 14 - r * 11; ctx.fillStyle = '#a0703f'; ctx.strokeStyle = O; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(x, y, 7, 6, 0, 0, 7); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#e7c08f'; ctx.beginPath(); ctx.ellipse(x, y, 3.5, 3, 0, 0, 7); ctx.fill(); }
     // lemnele in zbor (din bratele tale pe cantar)
     const hx = W * 0.2, hy = gy + H * 0.04, sc = Math.min(1.5, H / 330);
     for (const f of this.fly) { const u = Math.min(1, f.t), x = hx + (scX - 20 - hx) * u, y = hy - 110 * sc + (scY - 20 - (hy - 110 * sc)) * u - Math.sin(u * Math.PI) * 40; ctx.save(); ctx.translate(x, y); ctx.rotate(u * 4); ctx.fillStyle = '#a0703f'; ctx.strokeStyle = O; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(-16, -6, 32, 12, 6); ctx.fill(); ctx.stroke(); ctx.restore(); }
     this.vasile.scale = sc; this.vasile.x = W * 0.36 + 60 + 40 * sc; this.vasile.y = gy + H * 0.05; this.vasile.draw(ctx);
     this.hero.scale = sc; this.hero.x = hx; this.hero.y = hy; this.hero.flip = 1; this.hero.draw(ctx);
-    if (this.carrying && this.carrying.done + this.fly.length < this.carrying.n) { ctx.save(); ctx.translate(hx, hy - 118 * sc); ctx.fillStyle = '#a0703f'; ctx.strokeStyle = O; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.roundRect(-26, -8, 52, 16, 8); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#e7c08f'; ctx.beginPath(); ctx.ellipse(26, 0, 5, 8, 0, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore(); }
+    if (this.carrying && this.carrying.done + this.fly.length < this.carrying.vis) { ctx.save(); ctx.translate(hx, hy - 118 * sc); ctx.fillStyle = '#a0703f'; ctx.strokeStyle = O; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.roundRect(-26, -8, 52, 16, 8); ctx.fill(); ctx.stroke(); ctx.fillStyle = '#e7c08f'; ctx.beginPath(); ctx.ellipse(26, 0, 5, 8, 0, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore(); }
     // ce spune Nea Vasile
     if (this.bubble && this.bubble.life > 0 && this.bubble.t) {
       const t = this.bubble.t; ctx.font = '700 13px "Baloo 2", sans-serif'; const tw = Math.min(W * 0.5, ctx.measureText(t).width + 24);

@@ -15,7 +15,7 @@ import { furnIn, onScreen, furnChanged } from '../world/cull';
 import { chapterBlocks, houseSmoke } from '../world/country';
 import { SpriteCache, cacheable, layered } from '../world/sprites';
 import { worldMapImage, topMapImage } from '../ui/minimap';
-import { ORIGIN, REGION_BY_ID, regionAt, MAIN_ROAD, FOREST_TRACK, STOPS, polyLen, pointAt, projectOn, subLine, type Pt } from '../world/layout';
+import { WORLD, ORIGIN, REGION_BY_ID, regionAt, MAIN_ROAD, FOREST_TRACK, STOPS, polyLen, pointAt, projectOn, subLine, type Pt } from '../world/layout';
 import { fillTextIcons } from '../ui/icons';
 // Scena principala: casa izometrica, cei doi hamsteri, nevoi, activitati, multiplayer.
 import { Actor } from '../char/actor';
@@ -525,7 +525,8 @@ export class WorldScene implements Scene {
   canAfford(it: BuildItem) { return Object.entries(it.cost).every(([r, n]) => (this.w.res?.[r] ?? 0) >= (n ?? 0)); }
   canPlace(it: BuildItem, gx: number, gy: number) {
     for (let x = gx; x < gx + it.w; x++) for (let y = gy; y < gy + it.d; y++) {
-      if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) return false;
+      // 1.17.1: puietii se pot planta si in padure (raport 29.11 „nu pot pune copacii in padure”); restul doar acasa
+      if (it.type === 'sapling' ? (x < WORLD.x0 || y < WORLD.y0 || x >= WORLD.x1 || y >= WORLD.y1) : (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H)) return false;
       if (this.nav.isBlocked(x, y)) return false;
       if (FURNITURE.some(f => x >= f.gx && x < f.gx + f.w && y >= f.gy && y < f.gy + f.d)) return false;
       for (const p of [this.me, this.partner]) if (Math.floor(p.gx) === x && Math.floor(p.gy) === y) return false;
@@ -1781,7 +1782,7 @@ export class WorldScene implements Scene {
     // pozitionare pe obiect
     const slot = pawn.id === 'bubu' ? 0 : 1;
     pawn.z = 0;
-    if (a.place === 'bed') { pawn.gx = f.gx + 0.55 + slot * 0.95; pawn.gy = f.gy + 0.62; pawn.z = 34; }
+    if (a.place === 'bed') { pawn.gx = f.gx + 0.53 + slot * 0.94; pawn.gy = f.gy + 0.575; pawn.z = 30; } // 1.17.1: centrul capului pe centrul pernei lui (raport 29.11)
     else if (a.place === 'tub') { pawn.gx = f.gx + 0.6 + slot * 0.8; pawn.gy = f.gy + 0.5; pawn.z = 24; }
     else if (a.place === 'toilet') { pawn.gx = f.gx + 0.5; pawn.gy = f.gy + 0.6; pawn.z = 12; }
     else if (a.place === 'sofa') { pawn.gx = f.gx + 0.45; pawn.gy = f.gy + 0.64 + slot * 0.72; pawn.z = 10; }
@@ -1792,6 +1793,11 @@ export class WorldScene implements Scene {
       // pe sezut, unul langa altul (pe foisor: pe banca din fata lui)
       const gz = (f.type as string) === 'gazebo';
       pawn.gx = f.gx + (f.w >= 2 ? 0.4 + slot * (f.w - 0.8) : 0.5); pawn.gy = gz ? f.gy + f.d - 0.3 : f.gy + 0.5; pawn.z = gz ? 6 : 13;
+    }
+    else if (a.id === 'swing') { // 1.17.1: pe scaunul leaganului, intre lanturi (inainte statea in picioare langa el)
+      const other = pawn === this.me ? this.partner : this.me, both = other.activity?.a.id === 'swing' && other.activity.furn === f;
+      pawn.gx = f.gx + (both ? 0.5 + slot * 1.0 : 1); pawn.gy = f.gy + 0.5; pawn.z = 14;
+      if (both) other.gx = f.gx + 0.5 + (1 - slot) * 1.0;
     }
     else if (a.id === 'eat' && f.type === 'table') { pawn.gx = f.w >= 2 ? (slot ? f.gx + f.w - 0.3 : f.gx + 0.3) : f.gx + 0.5; pawn.gy = f.gy - 0.25; pawn.z = 0; pawn.actor.flip = slot ? -1 : 1; pawn.facingBack = false; }
     else { // in picioare, cu fata spre obiect
@@ -1805,6 +1811,7 @@ export class WorldScene implements Scene {
     if (a.id === 'coffee') { pawn.actor.flip = -1; pawn.facingBack = false; }
     if (a.place === 'bench') { const other = pawn === this.me ? this.partner : this.me; const both = other.activity?.a.place === 'bench' && other.activity.furn === f; pawn.actor.flip = both ? (slot ? -1 : 1) : -1; pawn.facingBack = false; if (both && other.actor.flip !== (slot ? 1 : -1)) other.actor.flip = slot ? 1 : -1; }
     if (a.place === 'bed' || a.place === 'tub' || a.place === 'toilet') { pawn.facingBack = false; pawn.actor.flip = 1; }
+    if (a.id === 'swing') { pawn.facingBack = false; pawn.actor.flip = slot ? -1 : 1; }
     pawn.actor.play(a.anim);
     this.snd.actStart(pawn, a.id);
     if (fromNet) return;
@@ -1950,7 +1957,8 @@ export class WorldScene implements Scene {
     }
     if (!this.nearPartner()) { this.hud.toast($t('Apropie-te de partener 💞')); return; }
     if (pr.fart && this.w.chars[this.myId].fart < pr.fart) { this.hud.toast($t('💨 Nu ai destule gaze!')); return; }
-    if (pr.sickOnly && !this.w.chars[this.partner.id].sick) { this.hud.toast($t('{0} nu e {1} 🙂', this.partner.actor.spec.name, g(this.partner.id, $t('bolnav'), $t('bolnavă')))); return; }
+    // bolnav = are o boala SAU sanatatea e asa de jos incat arata bolnav (moodFrom da 'sick' sub 25); 1.17.1: inainte doar boala
+    if (pr.sickOnly && !this.w.chars[this.partner.id].sick && this.w.chars[this.partner.id].needs.health >= 45) { this.hud.toast($t('{0} nu e {1} 🙂', this.partner.actor.spec.name, g(this.partner.id, $t('bolnav'), $t('bolnavă')))); return; }
     if (id === 'care') {
       const req = this.w.chars[this.partner.id].request ?? 'kiss';
       const mini = REQUESTS[req]?.mini;
@@ -2548,6 +2556,10 @@ export class WorldScene implements Scene {
       p.gx = cx + Math.cos(a) * 0.72; p.gy = cy + Math.sin(a) * 0.72; p.z = 6 + Math.sin(p.activity.t * 3.2) * 4;
       const tg = iso(-Math.sin(a), Math.cos(a)); p.actor.flip = tg.x >= 0 ? 1 : -1; p.facingBack = tg.y < 0;
       if (Math.floor(p.activity.t * 2) !== Math.floor((p.activity.t - dt) * 2) && Math.random() < 0.25) { const q = iso(p.gx, p.gy, p.z + 70); this.fx.emit('note', q.x, q.y, { vy: -30, max: 1 }); }
+    }
+    if (p.activity.a.id === 'gazebo' && Math.floor(p.activity.t / 1.4) !== Math.floor((p.activity.t - dt) / 1.4)) { const q = iso(p.gx, p.gy, p.z + 80); this.fx.hearts(q.x, q.y, 1); } // momentul vostru: inimioare
+    if (p.activity.a.id === 'swing' && p.activity.furn) { // se leagana odata cu scaunul (acelasi ritm ca desenul din build.ts)
+      const f = p.activity.furn; p.gy = f.gy + 0.5 + Math.sin(this.time * 2) * 0.3; p.z = 14 + Math.abs(Math.sin(this.time * 2)) * 6;
     }
     if (p.control === 'remote') return;
     if (p.activity.t >= p.activity.a.dur) this.stopActivity(p, true);

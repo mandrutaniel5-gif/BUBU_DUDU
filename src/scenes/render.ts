@@ -247,7 +247,7 @@ export function drawWorld(scene: WorldScene, ctx: CanvasRenderingContext2D) {
     if (p.activity?.a.id === 'eat' && p.activity.furn?.type === 'table') { const f = p.activity.furn, act = p.activity; items.push({ x0: f.gx, y0: f.gy, x1: f.gx + f.w, y1: f.gy + f.d + 0.002, draw: () => drawPlate(scene, ctx, p.gx, f.gy + 0.36, act) }); }
     const inside = p.activity?.a.place;
     const pb = { mx: p.riding ? 110 : 50, h: p.riding ? 120 : 150 };
-    if ((inside === 'bed' || inside === 'tub' || inside === 'toilet' || inside === 'sofa' || inside === 'ride' || inside === 'bench') && p.activity!.furn) {
+    if ((inside === 'bed' || inside === 'tub' || inside === 'toilet' || inside === 'sofa' || inside === 'ride' || inside === 'bench' || p.activity?.a.id === 'swing') && p.activity!.furn) { // 1.17.1: si pe leagan (scaunul il acoperea)
       // desenat imediat dupa obiectul pe care sta
       const f = p.activity!.furn;
       const eps = inside === 'sofa' ? 0.01 : 0.001;

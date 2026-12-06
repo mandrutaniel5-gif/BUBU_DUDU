@@ -3316,5 +3316,8 @@
  "Tot": "Todo",
  "Nu e nimic de luat de pe raft": "No hay nada que retirar del estante",
  "Nu ai produsul ăsta": "No tienes este producto",
- "⬅ Înapoi la magazin": "⬅ Volver a la tienda"
+ "⬅ Înapoi la magazin": "⬅ Volver a la tienda",
+ "🛒 Supermarketul cumpără": "🛒 El supermercado compra",
+ "Alege produsul și câte bucăți vinzi.": "Elige el producto y cuántas unidades vendes.",
+ "ai {0} · {1} lei bucata": "tienes {0} · {1} lei la unidad"
 }

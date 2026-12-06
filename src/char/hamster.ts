@@ -157,8 +157,12 @@ function bodySprite(id: HamId, back: boolean, k: number) {
 }
 
 // ---------- bucatile desenate la fiecare cadru ----------
+/** urechea din partea departata, la personajul intors: mai retrasa (in spatele capului), nu plutind deasupra. */
+export const EAR_TUCK = { on: true };
 function drawEar(c: CanvasRenderingContext2D, L: HamLook, side: number, part: 'back' | 'front', wig: number, fromBehind: boolean) {
-  c.save(); c.translate(turnX(side * 36, 62, 0.8), -44); c.rotate(side * (0.42 + wig * 0.35));
+  const far = EAR_TUCK.on && !fromBehind ? Math.max(0, Math.min(1, TURN * side / 0.6)) : 0;
+  if (far > 0.5 && part === 'front') return; // ramane in spatele capului, capul ii acopera baza
+  c.save(); c.translate(turnX(side * 36, 62, 0.8 - 0.5 * far) - side * 3 * far, -44 + 9 * far); c.rotate(side * (0.42 + wig * 0.35 + 0.12 * far));
   if (part === 'back') { ell(c, 0, 0, 16.5, 15.5); c.fillStyle = L.ear; c.fill(); c.lineWidth = 3.2; c.strokeStyle = O; c.stroke(); c.restore(); return; }
   c.save(); c.beginPath(); c.rect(-30, -30, 60, 36); c.clip();
   ell(c, 0, 0, 16.5, 15.5); c.fillStyle = L.ear; c.fill();
@@ -265,6 +269,8 @@ function drawMouth(c: CanvasRenderingContext2D, type: MouthType, t: number, id: 
   }
   void id;
 }
+/** carlige optionale pentru clipurile video (in joc raman null): ochi / gura / detalii desenate altfel */
+export const FACE_HOOK: { eye: null | ((c: CanvasRenderingContext2D, id: HamId, x: number, y: number, side: number, p: Pose, t: number) => boolean); mouth: null | ((c: CanvasRenderingContext2D, id: HamId, p: Pose, t: number) => boolean); after: null | ((c: CanvasRenderingContext2D, id: HamId, p: Pose, t: number) => void) } = { eye: null, mouth: null, after: null };
 function drawFace(c: CanvasRenderingContext2D, id: HamId, p: Pose, t: number) {
   const L = LOOK[id];
   const ex = 25, ey = 4 + p.pupilDy / HS, pdx = p.pupilDx / HS;
@@ -288,16 +294,17 @@ function drawFace(c: CanvasRenderingContext2D, id: HamId, p: Pose, t: number) {
       c.stroke();
     }
   }
-  at(c, -ex, () => drawEye(c, L, -ex + pdx, ey, -1, p.eyes, t));
-  at(c, ex, () => drawEye(c, L, ex + pdx, ey, 1, p.eyesR ?? p.eyes, t));
+  at(c, -ex, () => { if (!FACE_HOOK.eye?.(c, id, -ex + pdx, ey, -1, p, t)) drawEye(c, L, -ex + pdx, ey, -1, p.eyes, t); });
+  at(c, ex, () => { if (!FACE_HOOK.eye?.(c, id, ex + pdx, ey, 1, p, t)) drawEye(c, L, ex + pdx, ey, 1, p.eyesR ?? p.eyes, t); });
   c.save(); if (TURN) { c.translate(turnX(0), 0); c.scale(turnK(0), 1); }
   c.strokeStyle = rgba(O, 0.2); c.lineWidth = 1;
   for (const side of [-1, 1]) for (const [dy, e2] of [[-1, -5], [2, 1], [5, 7]]) { c.beginPath(); c.moveTo(side * 14, 20 + dy); c.quadraticCurveTo(side * 24, 18 + dy, side * 32, 18 + e2); c.stroke(); }
   c.beginPath(); c.moveTo(-5, 13); c.quadraticCurveTo(0, 11, 5, 13); c.quadraticCurveTo(3.5, 17.5, 0, 18.2); c.quadraticCurveTo(-3.5, 17.5, -5, 13); c.closePath();
   c.fillStyle = L.nose; c.fill(); c.lineWidth = 1.6; c.strokeStyle = O; c.stroke();
   c.fillStyle = 'rgba(255,255,255,0.8)'; ell(c, -1.8, 13.4, 1.6, 0.9); c.fill();
-  drawMouth(c, p.mouth, t, id);
+  if (!FACE_HOOK.mouth?.(c, id, p, t)) drawMouth(c, p.mouth, t, id);
   c.restore();
+  FACE_HOOK.after?.(c, id, p, t);
   if (p.tears > 0) {
     c.fillStyle = 'rgba(120,195,255,0.85)';
     for (const side of [-1, 1]) {
