@@ -79,7 +79,7 @@ export function openVillager(s: WorldScene, vid: string) {
   const v = VILLAGERS.find(x => x.id === vid); if (!v) return;
   const fr = s.w.stats['friend-' + vid] ?? 0, lvl = Story.tierOf(s, vid), nextAt = Story.TIERS[lvl];
   const secret = lvl ? Story.SECRETS[vid]?.[lvl - 1] : '';
-  const canInvite = s.chapter >= 8 && (s.w.stats.engaged ?? 0) > 0 && !(s.w.stats['invite-' + vid] ?? 0);
+  const canInvite = s.chapter >= 8 && (s.w.stats.engaged ?? 0) > 0 && !(s.w.stats.married ?? 0) && !(s.w.stats['invite-' + vid] ?? 0); // 1.17.5: nu si dupa nunta (raport 07.12)
   const q = questsToday(s).find(x => x.who === vid);
   const have = q ? questHave(s, q) : 0;
   const hello = v.hello[Math.floor(Math.random() * v.hello.length)];

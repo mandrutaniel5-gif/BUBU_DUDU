@@ -1,7 +1,7 @@
 import type { CharId } from '../char/draw';
 
-/** Starea transmisa des (pozitie). */
-export interface PlayerState { who: CharId; gx: number; gy: number; flip: 1 | -1; back: boolean; moving: boolean; mood: string; ts: number; riding?: boolean; rideKind?: 'bike' | 'scooter' | 'tractor' | 'bus' | 'taxi'; passenger?: boolean; board?: boolean }
+/** Starea transmisa des (pozitie). sp (1.17.5): pe ce harta e (lume / apartament), ca sa nu depinda de un singur eveniment care se poate pierde */
+export interface PlayerState { who: CharId; gx: number; gy: number; flip: 1 | -1; back: boolean; moving: boolean; mood: string; ts: number; riding?: boolean; rideKind?: 'bike' | 'scooter' | 'tractor' | 'bus' | 'taxi'; passenger?: boolean; board?: boolean; sp?: 'world' | 'apartment' }
 
 /** Evenimente discrete. */
 export type NetEvent =

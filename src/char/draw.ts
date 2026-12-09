@@ -1,6 +1,6 @@
 import type { Pose, EyeType, MouthType, PropType } from './pose';
 import { drawHeadItem, drawFaceItem, drawNeckItem, drawBodyItem, drawPin, type Outfit } from './outfit';
-import { drawHamster } from './hamster';
+import { drawHamster, sprite, bucket, blit, PARTS } from './hamster';
 import { $t } from '../i18n';
 
 export type CharId = 'bubu' | 'dudu';
@@ -80,6 +80,68 @@ export function heartPath(ctx: CanvasRenderingContext2D, x: number, y: number, s
  * Deseneaza un personaj cu originea la mijlocul picioarelor.
  * flip = -1 priveste spre stanga.
  */
+const ARM_OFS = -0.25; // in repaus manutele stau in jos, langa burtica
+/** formele corpului unui satean (picioare, burtica, manute), pentru poza data */
+function bodyShapes(ctx: CanvasRenderingContext2D, p: Pose) {
+  const legPath = (side: -1 | 1) => {
+    const lift2 = side < 0 ? p.legL : p.legR, ox = side < 0 ? p.legLx : p.legRx;
+    ctx.beginPath(); ctx.ellipse(side * 13 + ox, -5 - lift2, 8.5, 7, side * 0.12, 0, 7);
+  };
+  const bodyPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(p.hip - 22, -42);
+    ctx.bezierCurveTo(p.hip - 32, -32, p.hip - 33, -12, p.hip - 22, -6);
+    ctx.quadraticCurveTo(p.hip, -8, p.hip + 22, -6);
+    ctx.bezierCurveTo(p.hip + 33, -12, p.hip + 32, -32, p.hip + 22, -42);
+    ctx.closePath();
+  };
+  const armTf = (side: -1 | 1, ang: number) => { ctx.translate(side * 24 + p.hip * 0.5, -33); ctx.rotate(side < 0 ? ang + ARM_OFS : -(ang + ARM_OFS)); };
+  const armPath = () => { ctx.beginPath(); ctx.ellipse(0, 7, 6.5, 8.5, 0, 0, 7); };
+  const silhouette = (mode: 'stroke' | 'fill') => {
+    const doIt = () => { if (mode === 'stroke') ctx.stroke(); else ctx.fill(); };
+    for (const side of [-1, 1] as const) { legPath(side); doIt(); }
+    bodyPath(); doIt();
+    for (const [side, ang] of [[-1, p.armL], [1, p.armR]] as const) { ctx.save(); armTf(side, ang); armPath(); doIt(); ctx.restore(); }
+  };
+  return { legPath, bodyPath, armTf, armPath, silhouette };
+}
+
+/** corpul satean in sistemul lui (dupa mutarea / rotirea / turtirea pozei) */
+function paintBody(ctx: CanvasRenderingContext2D, spec: CharSpec, p: Pose, outfit: Outfit | undefined, time: number) {
+  const O = spec.outline;
+  const bodyFill = p.sickTint > 0 ? mix(spec.body, '#bfe3a6', p.sickTint * 0.45) : spec.body;
+  const { legPath, bodyPath, armTf, armPath, silhouette } = bodyShapes(ctx, p);
+  ctx.lineJoin = 'round'; ctx.strokeStyle = O; ctx.lineWidth = LW * 2;
+  silhouette('stroke');
+  ctx.fillStyle = bodyFill;
+  silhouette('fill');
+  if (outfit?.body && outfit.body !== 'none' && !p.headOnly) drawBodyItem(ctx, outfit.body, bodyPath, fn => {
+    for (const [side, ang] of [[-1, p.armL], [1, p.armR]] as const) { if (ang + ARM_OFS >= 1.75) continue; ctx.save(); armTf(side, ang); armPath(); ctx.clip(); fn(); ctx.restore(); }
+  }, p.hip, time);
+  // linia scurta dintre manuta si burtica (doar pe marginea interioara, nu tot conturul)
+  ctx.strokeStyle = O; ctx.lineWidth = LW;
+  for (const [side, ang] of [[-1, p.armL], [1, p.armR]] as const) {
+    if (ang + ARM_OFS >= 1.75) continue;
+    ctx.save(); armTf(side, ang); ctx.beginPath();
+    if (side < 0) ctx.ellipse(0, 7, 6.5, 8.5, 0, -0.1 * Math.PI, 0.42 * Math.PI); else ctx.ellipse(0, 7, 6.5, 8.5, 0, 0.58 * Math.PI, 1.1 * Math.PI);
+    ctx.stroke(); ctx.restore();
+  }
+  // umbra moale pe burtica + talpile
+  ctx.save(); bodyPath(); ctx.clip();
+  ctx.fillStyle = spec.shade; ctx.globalAlpha = 0.35; ell(ctx, p.hip + 4, -9, 28, 7); ctx.fill();
+  ctx.restore();
+  if (!p.back) for (const side of [-1, 1] as const) {
+    const lift2 = side < 0 ? p.legL : p.legR, ox = side < 0 ? p.legLx : p.legRx;
+    ctx.fillStyle = spec.id === 'dudu' ? '#c8917a' : spec.id === 'bubu' ? '#4a2a22' : '#ffd3dd';
+    ell(ctx, side * 13 + ox, -1 - lift2, 5, 2.6); ctx.fill();
+  }
+  if (p.back) { ell(ctx, p.hip, -10, 6, 5.5); fillStroke(ctx, spec.tail, O, 2); }
+
+  if (outfit && outfit.neck !== 'none' && !p.back) drawNeckItem(ctx, outfit.neck, time);
+  if (outfit?.pin && !p.back) drawPin(ctx, outfit.pin, time);
+}
+const TIMED_BODY = new Set(['rochie', 'mireasa']), TIMED_NECK = new Set(['crown', 'scarf']);
+
 export function drawCharacter(
   ctx: CanvasRenderingContext2D, spec: CharSpec, p: Pose,
   x: number, y: number, scale: number, flip: 1 | -1, time: number, outfit?: Outfit,
@@ -114,55 +176,18 @@ export function drawCharacter(
   // Corpul, manutele si piciorusele sunt O SINGURA forma moale (ca la stickere):
   // intai conturam toate bucatile cu linie dubla, apoi le umplem fara contur,
   // asa ca nu se mai vad "incheieturi" intre ele.
-  const legPath = (side: -1 | 1) => {
-    const lift2 = side < 0 ? p.legL : p.legR, ox = side < 0 ? p.legLx : p.legRx;
-    ctx.beginPath(); ctx.ellipse(side * 13 + ox, -5 - lift2, 8.5, 7, side * 0.12, 0, 7);
-  };
-  const bodyPath = () => {
-    ctx.beginPath();
-    ctx.moveTo(p.hip - 22, -42);
-    ctx.bezierCurveTo(p.hip - 32, -32, p.hip - 33, -12, p.hip - 22, -6);
-    ctx.quadraticCurveTo(p.hip, -8, p.hip + 22, -6);
-    ctx.bezierCurveTo(p.hip + 33, -12, p.hip + 32, -32, p.hip + 22, -42);
-    ctx.closePath();
-  };
-  const ARM_OFS = -0.25; // in repaus manutele stau in jos, langa burtica
-  const armTf = (side: -1 | 1, ang: number) => { ctx.translate(side * 24 + p.hip * 0.5, -33); ctx.rotate(side < 0 ? ang + ARM_OFS : -(ang + ARM_OFS)); };
-  const armPath = () => { ctx.beginPath(); ctx.ellipse(0, 7, 6.5, 8.5, 0, 0, 7); };
-  const silhouette = (mode: 'stroke' | 'fill') => {
-    const doIt = () => { if (mode === 'stroke') ctx.stroke(); else ctx.fill(); };
-    for (const side of [-1, 1] as const) { legPath(side); doIt(); }
-    bodyPath(); doIt();
-    for (const [side, ang] of [[-1, p.armL], [1, p.armR]] as const) { ctx.save(); armTf(side, ang); armPath(); doIt(); ctx.restore(); }
-  };
-  ctx.lineJoin = 'round'; ctx.strokeStyle = O; ctx.lineWidth = LW * 2;
-  silhouette('stroke');
-  ctx.fillStyle = bodyFill;
-  silhouette('fill');
-  if (outfit?.body && outfit.body !== 'none' && !p.headOnly) drawBodyItem(ctx, outfit.body, bodyPath, fn => {
-    for (const [side, ang] of [[-1, p.armL], [1, p.armR]] as const) { if (ang + ARM_OFS >= 1.75) continue; ctx.save(); armTf(side, ang); armPath(); ctx.clip(); fn(); ctx.restore(); }
-  }, p.hip, time);
-  // linia scurta dintre manuta si burtica (doar pe marginea interioara, nu tot conturul)
-  ctx.strokeStyle = O; ctx.lineWidth = LW;
-  for (const [side, ang] of [[-1, p.armL], [1, p.armR]] as const) {
-    if (ang + ARM_OFS >= 1.75) continue;
-    ctx.save(); armTf(side, ang); ctx.beginPath();
-    if (side < 0) ctx.ellipse(0, 7, 6.5, 8.5, 0, -0.1 * Math.PI, 0.42 * Math.PI); else ctx.ellipse(0, 7, 6.5, 8.5, 0, 0.58 * Math.PI, 1.1 * Math.PI);
-    ctx.stroke(); ctx.restore();
-  }
-  // umbra moale pe burtica + talpile
-  ctx.save(); bodyPath(); ctx.clip();
-  ctx.fillStyle = spec.shade; ctx.globalAlpha = 0.35; ell(ctx, p.hip + 4, -9, 28, 7); ctx.fill();
-  ctx.restore();
-  if (!p.back) for (const side of [-1, 1] as const) {
-    const lift2 = side < 0 ? p.legL : p.legR, ox = side < 0 ? p.legLx : p.legRx;
-    ctx.fillStyle = spec.id === 'dudu' ? '#c8917a' : spec.id === 'bubu' ? '#4a2a22' : '#ffd3dd';
-    ell(ctx, side * 13 + ox, -1 - lift2, 5, 2.6); ctx.fill();
-  }
-  if (p.back) { ell(ctx, p.hip, -10, 6, 5.5); fillStroke(ctx, spec.tail, O, 2); }
-
-  if (outfit && outfit.neck !== 'none' && !p.back) drawNeckItem(ctx, outfit.neck, time);
-  if (outfit?.pin && !p.back) drawPin(ctx, outfit.pin, time);
+  const { legPath, bodyPath, armTf, armPath, silhouette } = bodyShapes(ctx, p);
+  // 1.18 (masurat pe S10): corpul unui satean (conturul dublu al picioarelor, burticii si manutelor, haina, umbrele) era
+  // ~60 de comenzi de desen pe cadru. Acum e o imagine pastrata pentru fiecare poza a manutelor / piciorelor (rotunjita sub
+  // un pixel): la mers pozele se repeta la fiecare pas. Hainele care se misca singure si brosele se deseneaza ca inainte.
+  const bodyStill = PARTS.on && !p.headOnly && !(outfit?.body && TIMED_BODY.has(outfit.body)) && !(outfit && TIMED_NECK.has(outfit.neck)) && !(outfit?.pin);
+  if (bodyStill) {
+    let sid = specIds.get(spec); if (!sid) { sid = ++specN; specIds.set(spec, sid); }
+    const h = (v: number) => Math.round(v * 2) / 2, a = (v: number) => Math.round(v / 0.04) * 0.04;
+    const q = { ...p, legL: h(p.legL), legR: h(p.legR), legLx: h(p.legLx), legRx: h(p.legRx), hip: h(p.hip), armL: a(p.armL), armR: a(p.armR), sickTint: Math.round(p.sickTint * 20) / 20 };
+    const key = `nb-${sid}-${outfit ? outfit.body + '.' + outfit.neck : '-'}-${q.back ? 1 : 0}-${q.legL},${q.legR},${q.legLx},${q.legRx},${q.hip}-${q.armL.toFixed(2)},${q.armR.toFixed(2)}-${q.sickTint}`;
+    blit(ctx, sprite(key, bucket(ctx), -66, -80, 132, 100, c => paintBody(c, spec, q, outfit, 0)));
+  } else paintBody(ctx, spec, p, outfit, time);
   // recuzita din labute
   for (const [side, ang, prop, pr] of [[-1, p.armL, p.propL, p.propRotL], [1, p.armR, p.propR, p.propRotR]] as const) {
     if (prop === 'none' || ang + ARM_OFS >= 1.75) continue;
@@ -183,12 +208,38 @@ export function drawCharacter(
 let curOutfit: Outfit | undefined;
 const HW = 38, HH = 33; // marimea capului (mare, ca la stickere)
 
+// 1.18 (masurat pe S10): un satean facea ~210 comenzi de desen pe cadru; capul (urechi, fata, fundita, palarie) e acum o
+// imagine pastrata, refacuta doar cand se schimba expresia / ce poarta. Urechile de iepure si de catel se leagana singure
+// (12 pozitii pe leganare); palariile care se misca singure (fes cu ciucure, voal, coroana) si fetele care se misca singure
+// (ochi-inima, stea, spirala, gura care tipa / saliva, lacrimi, muci) se deseneaza ca inainte.
+const TIMED_HEAD = new Set(['beanie', 'voal', 'crown']);
+const TIMED_EYES = new Set(['heart', 'star', 'spiral']), TIMED_MOUTH = new Set(['scream', 'drool']);
+const specIds = new WeakMap<object, number>(); let specN = 0;
 function drawHead(ctx: CanvasRenderingContext2D, spec: CharSpec, p: Pose, time: number, baseY: number) {
-  const O = spec.outline;
-  const bodyFill = p.sickTint > 0 ? mix(spec.body, '#bfe3a6', p.sickTint * 0.45) : spec.body;
   ctx.save();
   ctx.translate(p.headDx, baseY + p.headDy);
   ctx.rotate(p.headRot);
+  const o = curOutfit;
+  const still = PARTS.on && !(o && TIMED_HEAD.has(o.head)) && !TIMED_EYES.has(p.eyes) && !(p.eyesR && TIMED_EYES.has(p.eyesR)) && !TIMED_MOUTH.has(p.mouth) && !(p.tears > 0) && !(p.snot > 0);
+  if (still) {
+    let sid = specIds.get(spec); if (!sid) { sid = ++specN; specIds.set(spec, sid); }
+    const es = spec.ears ?? 'round', TAU = Math.PI * 2;
+    // faza leganatului urechilor (doar iepurele si catelul o au): 12 pozitii pe o leganare
+    const f = es === 'bunny' ? 2 : es === 'dog' ? 3 : 0, ph = f ? Math.round(((time * f) % TAU + TAU) % TAU / TAU * 12) % 12 : 0;
+    const tq = f ? ph / 12 * TAU / f : 0;
+    const q = { ...p, pupilDx: Math.round(p.pupilDx * 4) / 4, pupilDy: Math.round(p.pupilDy * 4) / 4, blush: Math.round(p.blush * 20) / 20, earWiggle: Math.round(p.earWiggle * 20) / 20, sickTint: Math.round(p.sickTint * 20) / 20 };
+    const key = `nh-${sid}-${o ? o.head + '.' + o.face : '-'}-${q.back ? 1 : 0}-${q.eyes}-${q.eyesR ?? ''}-${q.mouth}-${q.brows}-${q.blush}-${q.pupilDx}-${q.pupilDy}-${q.earWiggle}-${q.sickTint}-${ph}`;
+    blit(ctx, sprite(key, bucket(ctx), -66, -104, 132, 160, c => paintHead(c, spec, q, tq, o)));
+  } else paintHead(ctx, spec, p, time, o);
+  if (p.vein > 0) drawVein(ctx, 23, -14, p.vein, time);
+  if (p.sweat > 0) drawSweat(ctx, -31, -8, p.sweat, time);
+  if (p.dizzy > 0) drawDizzy(ctx, p.dizzy, time);
+  ctx.restore();
+}
+/** capul in sistemul lui (urechi, cap, fata, fundita, ce poarta pe cap si pe fata) */
+function paintHead(ctx: CanvasRenderingContext2D, spec: CharSpec, p: Pose, time: number, o: Outfit | undefined) {
+  const O = spec.outline;
+  const bodyFill = p.sickTint > 0 ? mix(spec.body, '#bfe3a6', p.sickTint * 0.45) : spec.body;
   const ew = p.earWiggle;
   // urechi mici, rotunde, pe "colturile" capului
   const es = spec.ears ?? 'round';
@@ -225,16 +276,12 @@ function drawHead(ctx: CanvasRenderingContext2D, spec: CharSpec, p: Pose, time: 
   ctx.restore();
   if (spec.accessory === 'bow') drawBow(ctx, 17, -23, O);
 
-  if (!p.back) { drawFace(ctx, spec, p, time); if (curOutfit && curOutfit.face !== 'none') drawFaceItem(ctx, curOutfit.face); }
-  if (curOutfit && curOutfit.head !== 'none') drawHeadItem(ctx, curOutfit.head, time);
+  if (!p.back) { drawFace(ctx, spec, p, time); if (o && o.face !== 'none') drawFaceItem(ctx, o.face); }
+  if (o && o.head !== 'none') drawHeadItem(ctx, o.head, time);
   if (p.back) { // ceafa
     ctx.strokeStyle = O; ctx.lineWidth = 1.8;
     ctx.beginPath(); ctx.moveTo(-5, 22); ctx.quadraticCurveTo(0, 18, 5, 22); ctx.stroke();
   }
-  if (p.vein > 0) drawVein(ctx, 23, -14, p.vein, time);
-  if (p.sweat > 0) drawSweat(ctx, -31, -8, p.sweat, time);
-  if (p.dizzy > 0) drawDizzy(ctx, p.dizzy, time);
-  ctx.restore();
 }
 
 function drawFace(ctx: CanvasRenderingContext2D, spec: CharSpec, p: Pose, t: number) {

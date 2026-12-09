@@ -655,6 +655,7 @@ export function checkFriend(s: S, vid: string) {
 }
 export function inviteVillager(s: S, vid: string) {
   if (s.chapter < WEDDING_CHAPTER || !st(s, 'engaged')) { s.hud.toast($t('💌 Invitațiile se dau după cererea în căsătorie')); return; }
+  if (st(s, 'married')) { s.hud.toast($t('💒 V-ați cununat deja. Casă de piatră! 💕')); return; }
   if (st(s, 'invite-' + vid)) { s.hud.toast($t('💌 E deja invitat la nuntă')); return; }
   if (tierOf(s, vid) < 2) { s.hud.toast($t('💌 Invitați sătenii cu care sunteți măcar prieteni (treapta 2)')); return; }
   s.op({ k: 'stat', key: 'invite-' + vid, delta: 1 }); s.op({ k: 'stat', key: 'invited', delta: 1 }); Sfx.play('kiss'); s.hud.toast($t('💌 {0}: „Vin cu mare drag!”', VILLAGERS.find(v => v.id === vid)!.name));

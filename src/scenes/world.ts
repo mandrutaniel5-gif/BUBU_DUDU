@@ -133,6 +133,8 @@ export class WorldScene implements Scene {
   bakeKey = '';
   /** ce era taiat / epuizat cand s-a copt podeaua */
   bakedDep: Record<string, boolean> = {};
+  /** ce era pus in lume (p-...) la ultima coacere a podelei: tip|pozitie (1.17.5) */
+  bakedPlaced: Record<string, string> | null = null;
   /** starea casei cand s-a copt podeaua */
   homeKey = '';
   /** creste la fiecare schimbare a obiectelor adaugate (razoare, constructii, vehicule) */
@@ -330,6 +332,9 @@ export class WorldScene implements Scene {
     this.partner.actor.flip = s.flip; this.partner.facingBack = s.back;
     this.partner.actor.moving = s.moving;
     this.partner.riding = !!s.riding; this.partner.passenger = !!s.passenger; this.partner.board = !!s.board;
+    // 1.17.5 (raport 08.12 „il vad acasa cand el e in apartament”): harta partenerului vine cu fiecare pozitie, nu doar
+    // dintr-un eveniment la usa (evenimentele se pierd cand legatura sare); altfel il desenam in lume la coordonatele apartamentului
+    if (s.sp) { const c = this.w.chars[this.partner.id] as any; if (s.sp === 'apartment') c.area = 'apartment'; else if (c.area === 'apartment') c.area = regionAt(s.gx, s.gy).id; }
     // ce vehicul are partenerul (inainte nu se trimitea si il vedeai pe scuter cand el era pe bicicleta)
     if (s.rideKind) this.partner.rideKind = s.rideKind; else if (s.riding && !this.partner.rideKind) this.partner.rideKind = (this.w.stats.scooter ?? 0) > 0 && !(this.w.stats.bike ?? 0) ? 'scooter' : 'bike';
   }
@@ -404,7 +409,13 @@ export class WorldScene implements Scene {
       case 'mini': this.onMiniEvent(e.who, e.data); break;
       case 'act': {
         const p = this.pawnOf(e.who); if (p.control !== 'remote') break;
-        if (e.act && ACTIVITIES[e.act]) { const f = FURNITURE.find(x => x.id === e.furn); if (f) this.startActivity(p, ACTIVITIES[e.act], f, true); }
+        if (e.act && ACTIVITIES[e.act]) {
+          const f = FURNITURE.find(x => x.id === e.furn);
+          if (f) this.startActivity(p, ACTIVITIES[e.act], f, true);
+          // 1.17.5 (raport 08.12): mobila e pe cealalta harta (ea doarme in apartament, tu acasa): nu o gaseam si nu stiam
+          // ca doarme, deci timpul nu trecea repede. Tinem minte activitatea (nu se deseneaza: partenerul e pe alta harta)
+          else { p.activity = { a: ACTIVITIES[e.act], t: 0, furn: { id: e.furn ?? '', type: e.act, gx: p.gx, gy: p.gy, w: 1, d: 1 } as any }; }
+        }
         else if (!e.act && p.activity) { p.activity = null; p.actor.stop(); p.z = 0; p.facingBack = false; }
         break;
       }
@@ -486,6 +497,7 @@ export class WorldScene implements Scene {
     Hol.place(this, f => FURNITURE.push(f)); this.holKeyNow = Hol.holKey(this);
     for (const key of Object.keys(this.w.plots ?? {})) { const [x, y] = key.split(',').map(Number); FURNITURE.push({ id: 'plot:' + key, type: 'soilplot', gx: x, gy: y, w: 1, d: 1, solid: false, action: { id: 'plot', label: $t('Răzor'), icon: '🌱' } }); }
     let growNext = Infinity;
+    this.fixPlaced();
     for (const p of this.w.placed ?? []) {
       const it = CATALOG.find(c => c.type === p.type); if (!it) continue;
       let type: string = it.type, action = it.action;
@@ -507,6 +519,35 @@ export class WorldScene implements Scene {
     this.worldNav = this.nav; // angajatii o folosesc si cand sunteti in apartament
     this.navKey = this.blockKey();
   }
+  /** 1.17.5: constructiile puse din greseala peste mobila casei (din apartament) sau de mai multe ori pe aceeasi dala:
+   *  le strangem si dam materialele inapoi (doar gazda, o singura data; partenerul primeste aceleasi operatii) */
+  private placedFixed = false;
+  fixPlaced() {
+    if (this.placedFixed || !this.isHost || !this.w.placed?.length) return;
+    this.placedFixed = true;
+    const fixed = FURNITURE.filter(f => f.solid && !YARD_ITEMS.includes(f) && !/^(p-|plot:|st-|c-ourshop)/.test(f.id) && !/^(h|v|f)-/.test(f.id)); // doar mobila fixa (nu curtea mutabila, sarbatorile, vehiculele)
+    const taken = new Set<string>(), bad: { uid: string; type: string }[] = [];
+    for (const p of this.w.placed) {
+      const it = CATALOG.find(c => c.type === p.type); if (!it) continue;
+      let ok = true;
+      for (let x = p.gx; x < p.gx + it.w && ok; x++) for (let y = p.gy; y < p.gy + it.d && ok; y++) {
+        if (taken.has(x + ',' + y) || fixed.some(f => x >= f.gx && x < f.gx + f.w && y >= f.gy && y < f.gy + f.d)) ok = false;
+      }
+      if (!ok) { bad.push({ uid: p.uid, type: p.type }); continue; }
+      for (let x = p.gx; x < p.gx + it.w; x++) for (let y = p.gy; y < p.gy + it.d; y++) taken.add(x + ',' + y);
+    }
+    if (!bad.length) return;
+    const back: Record<string, number> = {};
+    for (const b of bad) {
+      const it = CATALOG.find(c => c.type === b.type)!;
+      for (const [r, n] of Object.entries(it.cost)) back[r] = (back[r] ?? 0) + (n ?? 0);
+      // fara syncPlaced recursiv: scoatem direct din lume si trimitem partenerului
+      this.w.placed = this.w.placed.filter(q => q.uid !== b.uid); this.net.sendEvent({ t: 'op', op: { k: 'unplace', uid: b.uid } });
+    }
+    for (const [r, n] of Object.entries(back)) this.op({ k: 'res', res: r, delta: n });
+    this.dirty = true; this.w.mod = this.now();
+    setTimeout(() => this.hud.toast($t('🧹 Am strâns {0} construcții puse una peste alta (materialele s-au întors)', bad.length)), 1500);
+  }
   /** cheia obstacolelor care depind de capitol (cand se schimba, refacem navigarea) */
   navKey = '';
   blockKey() { return `${this.chapter}|${this.bridgeFixed()}|${Story.forestKey(this)}`; }
@@ -517,6 +558,9 @@ export class WorldScene implements Scene {
 
   // ------------------------------------------------------------------ constructie
   startBuild(item: BuildItem | null, remove = false) {
+    // 1.17.5 (rapoarte 07-08.12: garduri peste aragaz, 4 garduri pe aceeasi dala): in apartament constructia ajungea in
+    // curtea casei, la aceleasi coordonate (alta harta). Construiti doar in lume: acasa si, pentru puieti, in padure.
+    if (this.space !== 'world') { this.hud.toast($t('🔨 Construiți acasă, în curte (în apartament nu se poate)')); Sfx.play('bad'); return; }
     const g = { x: Math.round(this.me.gx + 1), y: Math.round(this.me.gy + 1) };
     this.build = { item, gx: g.x, gy: g.y, remove };
     this.hud.setBuild(this.build);
@@ -526,7 +570,9 @@ export class WorldScene implements Scene {
   canPlace(it: BuildItem, gx: number, gy: number) {
     for (let x = gx; x < gx + it.w; x++) for (let y = gy; y < gy + it.d; y++) {
       // 1.17.1: puietii se pot planta si in padure (raport 29.11 „nu pot pune copacii in padure”); restul doar acasa
-      if (it.type === 'sapling' ? (x < WORLD.x0 || y < WORLD.y0 || x >= WORLD.x1 || y >= WORLD.y1) : (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H)) return false;
+      // 1.17.5: doar acasa si in padure (raport 08.12 „pot planta in sat”)
+      const home = x >= 0 && y >= 0 && x < MAP_W && y < MAP_H;
+      if (it.type === 'sapling' ? !(home || (x >= WORLD.x0 && y >= WORLD.y0 && x < WORLD.x1 && y < WORLD.y1 && regionAt(x + 0.5, y + 0.5).id === 'forest')) : !home) return false;
       if (this.nav.isBlocked(x, y)) return false;
       if (FURNITURE.some(f => x >= f.gx && x < f.gx + f.w && y >= f.gy && y < f.gy + f.d)) return false;
       for (const p of [this.me, this.partner]) if (Math.floor(p.gx) === x && Math.floor(p.gy) === y) return false;
@@ -850,7 +896,7 @@ export class WorldScene implements Scene {
       case 'drawwater': return (r.water ?? 0) >= 9 ? $t('Ai deja 9 găleți de apă 🪣') : null;
       case 'waterplot': return (r.water ?? 0) < 1 ? $t('N-ai apă! 🪣 Scoate apă din fântână') : null;
       case 'fertilize': return (r.fert ?? 0) < 1 ? $t('N-ai îngrășământ ✨ (se cumpără din sat)') : null;
-      case 'mow': return Object.keys(this.w.grass ?? {}).length < 3 ? $t('Iarba e încă scurtă 🌱') : null;
+      case 'mow': return Story.seasonOf(this.w.day).id === 'winter' ? $t('❄️ E zăpadă: iarna iarba nu crește') : Object.keys(this.w.grass ?? {}).length < 3 ? $t('Iarba e încă scurtă 🌱') : null;
     }
     return null;
   }
@@ -1142,6 +1188,8 @@ export class WorldScene implements Scene {
     this.me.board = false; this.me.riding = false; this.me.passenger = false;
     if (this.partner.control !== 'remote') { this.partner.passenger = false; this.partner.riding = false; this.partner.callBoard = false; }
     if (this.space === 'world') this.syncPlaced(); else { this.syncDecor(); }
+    // 1.17.5: partenerul facea ceva pe harta pe care abia ai intrat (doarme in pat): acum gasim mobila adevarata
+    { const pa = this.partner, act = pa.activity; if (pa.control === 'remote' && act) { const f = FURNITURE.find(x => x.id === act.furn.id); if (f && f !== act.furn) { pa.activity = null; this.startActivity(pa, act.a, f, true); } } }
     this.floorChunks.reset(); this.sprites.clear();
     // din apartament iesi pe usa blocului, in oras
     const sp = this.space === 'apartment' ? AREAS.apartment.spawn : from === 'apartment' ? { x: TOWER_DOOR.x + 0.6, y: TOWER_DOOR.y + 0.5 } : AREAS.world.spawn;
@@ -1538,6 +1586,9 @@ export class WorldScene implements Scene {
     // 1.17: minijocurile si drumul (scena de calatorie) la 60; mersul la 30, sau la 60 cu setarea „Fluiditate maxima”;
     // stand pe loc 30. Masurat pe laptop (Intel UHD), la mers: 60/s = placa video 46%, 30/s = 26%
     if (this.minigame || this.travel || this.shake > 0.5) return 60;
+    // 1.18: cu o fereastra deschisa (magazin, inventar, garderoba...) lumea se vede doar estompat in spate: 15 cadre ajung
+    // (masurat pe S10: jumatate din procesor fata de 30)
+    if (this.hud?.modalOpen()) return 15;
     const moving = !!this.build || this.joy.active || this.me.actor.moving || this.me.path.length > 0;
     return moving && Settings.get().fluid ? 60 : 30;
   }
@@ -2133,8 +2184,8 @@ export class WorldScene implements Scene {
       const h1 = (1440 / dayLen) / 60; // ore de joc intr-o secunda
       if (this.isHost) {
         if (fuel > 0) { const nf = Math.max(0, fuel - 7 * h1); this.w.furn.fire = nf; if (nf === 0) { this.op({ k: 'furn', key: 'fire', value: 0 }); this.hud.toast($t('🥶 S-a stins focul! Puneți lemne în sobă')); this.log($t('Focul din sobă s-a stins 🥶')); } else if (Math.random() < 0.1) this.op({ k: 'furn', key: 'fire', value: nf }); }
-        // iarba creste
-        if (Math.random() < h1 * 1.6) {
+        // iarba creste (1.17.5: nu si iarna, sub zapada; raport 08.12)
+        if (Story.seasonOf(this.w.day).id !== 'winter' && Math.random() < h1 * 1.6) {
           for (let i = 0; i < 8; i++) {
             const x = Math.floor(Math.random() * MAP_W), y = Math.floor(Math.random() * YARD_H), key = x + ',' + y;
             if (floorAt(x, y) !== 'grass' || this.nav.isBlocked(x, y) || furnIn(x, y, x + 0.99, y + 0.99).some(f => x >= f.gx && x < f.gx + f.w && y >= f.gy && y < f.gy + f.d)) continue;
@@ -2277,8 +2328,8 @@ export class WorldScene implements Scene {
     // retea + salvare
     this.stateT -= dt; this.syncT -= dt; this.saveT -= dt;
     if (this.stateT <= 0) {
-      const st = { who: this.myId, gx: this.me.gx, gy: this.me.gy, flip: this.me.actor.flip, back: this.me.facingBack, moving: this.me.actor.moving, mood: this.me.actor.mood, ts: Date.now(), riding: !!this.me.riding, ...(this.me.riding && this.me.rideKind ? { rideKind: this.me.rideKind } : {}), passenger: !!this.me.passenger, board: !!this.me.board }; // Firebase nu accepta valori undefined
-      const key = `${st.gx.toFixed(2)},${st.gy.toFixed(2)},${st.flip},${st.back},${st.moving},${st.mood},${st.riding},${st.rideKind},${st.passenger},${st.board}`;
+      const st = { who: this.myId, gx: this.me.gx, gy: this.me.gy, flip: this.me.actor.flip, back: this.me.facingBack, moving: this.me.actor.moving, mood: this.me.actor.mood, ts: Date.now(), riding: !!this.me.riding, ...(this.me.riding && this.me.rideKind ? { rideKind: this.me.rideKind } : {}), passenger: !!this.me.passenger, board: !!this.me.board, sp: this.space }; // Firebase nu accepta valori undefined
+      const key = `${st.gx.toFixed(2)},${st.gy.toFixed(2)},${st.flip},${st.back},${st.moving},${st.mood},${st.riding},${st.rideKind},${st.passenger},${st.board},${st.sp}`;
       // cand te misti: de ~10 ori pe secunda; cand stai: doar un semn de viata la 2 s (bateria si datele mobile)
       if (key !== this.lastStateKey || Date.now() - this.lastStateAt > 2000) { this.lastStateKey = key; this.lastStateAt = Date.now(); this.net.sendState(st); }
       this.stateT = this.partnerOnline ? 0.1 : 0.5;
@@ -2455,7 +2506,7 @@ export class WorldScene implements Scene {
       if (plots.length) target = plots[0];
       else if ((R.water ?? 0) < 2 && aiHome && Object.values(this.w.plots ?? {}).some(p => p.crop)) target = FURNITURE.find(f => f.id === 'well');
     }
-    else if (p.id === 'dudu' && aiHome && Object.keys(this.w.grass ?? {}).length > 10 && Math.random() < 0.5) target = pick(['mow']);
+    else if (p.id === 'dudu' && aiHome && Story.seasonOf(this.w.day).id !== 'winter' && Object.keys(this.w.grass ?? {}).length > 10 && Math.random() < 0.5) target = pick(['mow']);
     else if (p.id === 'dudu' && aiHome && (R.wood ?? 0) >= 14 && ((this.w.stats['woodSold-' + this.w.day] ?? 0) < PRICE.sawmillDay || (this.w.stats['sawUnl-' + this.w.day] ?? 0) > 0) && Math.random() < 0.5) target = FURNITURE.find(f => f.id === 'w-sawmill');
     if (target) { this.goInteract(p, target); return; }
     if (low[1] < 55) {

@@ -68,8 +68,10 @@ html.w759 .menu-card { margin-right:0; }
    fundalul / umbra butonului la fiecare cadru (butonul „Impreuna” licareste cat stai langa partener: ~7% placa video) */
 .hud .need i { position:relative; }
 .hud .need b { position:relative; z-index:1; }
-.hud .need.low i::before { content:''; position:absolute; inset:0; background:#ffd0d0; opacity:0; animation:blinkO .7s infinite; will-change:opacity; }
-@keyframes blinkO { 50% { opacity:1; } }
+/* 1.18: animatiile continue nu mai sunt animatii CSS: acelea cereau ecranului 60 de cadre pe secunda (tot jocul recompus),
+   chiar cand jocul desena 30 sau statea (masurat pe S10: ~40% procesor cu un meniu deschis). Valoarea o pune Hud.pulse(),
+   odata cu cadrele jocului. */
+.hud .need.low i::before { content:''; position:absolute; inset:0; background:#ffd0d0; opacity:var(--blink, 0); will-change:opacity; }
 .hud .sick { margin-top:5px; font-size:12px; font-weight:800; color:#2a7a3a; background:#e3f8e0; border-radius:8px; padding:2px 6px; }
 .hud .pmood { font-size:12.5px; font-weight:700; }
 .hud .netline { font-size:11.5px; display:flex; align-items:center; gap:5px; margin-top:2px; }
@@ -88,8 +90,7 @@ html.w700 .hud .clock { top:auto; bottom:10px; left:10px; right:auto; margin:0; 
 .act.big .lb { font-weight:800; font-size:14px; line-height:1.1; text-shadow:0 1px 0 #0003; }
 .act.big.dim { background:#f1d6de; color:#7a5a6a; }
 .act.glow { background:#ffe1ea; overflow:visible; } /* butoanele care licaresc (Impreuna, scuterul) n-au nimic de taiat, iar inelul e in afara lor */
-.act.glow::after { content:''; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 6px #ff7aa266; opacity:0; transform:scale(.92); animation:glowO 1s infinite; pointer-events:none; will-change:opacity, transform; }
-@keyframes glowO { 50% { opacity:1; transform:scale(1); } }
+.act.glow::after { content:''; position:absolute; inset:0; border-radius:inherit; box-shadow:0 0 0 6px #ff7aa266; opacity:var(--glow, 0); transform:scale(calc(.92 + .08 * var(--glow, 0))); pointer-events:none; will-change:opacity, transform; }
 .act.fart .fill { position:absolute; left:0; right:0; bottom:0; background:#b8e08c; z-index:0; transition:height .3s; }
 .pop { position:absolute; right:14px; bottom:160px; width:min(360px, calc(100vw - 28px)); max-height:52vh; overflow:auto; background:#fffaf5f2; border:3px solid var(--ink); border-radius:20px; padding:8px 10px 10px; box-shadow:0 5px 0 var(--ink); }
 .pop h4 { margin:0 0 6px; }
@@ -483,9 +484,8 @@ html.h520l .menu-card .myname { margin-top:3px; font-size:12px; } html.h520l .me
 /* 1.15.0: reclamele cu recompensa pentru nevoi (energie, foame, baie, boala): sub bara de sus, la mijloc */
 .hud .adchips { position:absolute; top:calc(var(--safe-t, 0px) + 58px); left:50%; transform:translateX(-50%); display:flex; flex-wrap:wrap; justify-content:center; max-width:min(560px, 62vw); gap:6px; pointer-events:auto; z-index:6; }
 .hud .adchips:empty { display:none; }
-.hud .adchips button { border:3px solid var(--ink); border-radius:16px; background:#ffd23f; color:var(--ink); font-family:inherit; font-size:12px; font-weight:800; padding:3px 10px; box-shadow:0 3px 0 var(--ink); white-space:nowrap; animation:adpulse 2.4s ease-in-out infinite; }
+.hud .adchips button { border:3px solid var(--ink); border-radius:16px; background:#ffd23f; color:var(--ink); font-family:inherit; font-size:12px; font-weight:800; padding:3px 10px; box-shadow:0 3px 0 var(--ink); white-space:nowrap; transform:translateY(calc(var(--ad, 0) * -2px)); }
 .hud .adchips button b { font-weight:800; }
-@keyframes adpulse { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-2px); } }
 html.h500 .hud .adchips { top:46px; } html.h500 .hud .adchips button { font-size:11px; padding:2px 8px; }
 .hud.in-mini .adchips { display:none; }
 

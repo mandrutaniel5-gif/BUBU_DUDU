@@ -291,7 +291,23 @@ export class Hud {
     };
     requestAnimationFrame(tick);
   }
+  /** 1.18: licarirea butoanelor, clipitul nevoilor scazute si saltul butoanelor de reclama, odata cu cadrele jocului
+   *  (ca animatii CSS cereau 60 de cadre pe secunda tot timpul; vezi style.css) */
+  private pulseVals = new WeakMap<Element, string>();
+  private pulse() {
+    const t = performance.now() / 1000;
+    // aceeasi forma ca inainte: 0 -> 1 la jumatatea perioadei -> 0 (cu intrare / iesire lina)
+    const wave = (period: number) => (1 - Math.cos((t / period) * Math.PI * 2)) / 2;
+    const set = (sel: string, k: string, v: number) => {
+      const s = v.toFixed(2);
+      for (const el of this.root.querySelectorAll(sel)) if (this.pulseVals.get(el) !== s) { this.pulseVals.set(el, s); (el as HTMLElement).style.setProperty(k, s); }
+    };
+    set('.glow', '--glow', wave(1));
+    set('.need.low', '--blink', wave(0.7));
+    set('.adchips', '--ad', wave(2.4));
+  }
   update() {
+    this.pulse();
     // 1.17: harta mica se redeseneaza cand va miscati; stand pe loc doar de ~8 ori pe secunda (punctul care pulseaza)
     { const now = performance.now(), me = this.s.me, pa = this.s.partner, key = `${Math.round(me.gx * 8)},${Math.round(me.gy * 8)},${Math.round(pa.gx * 4)},${Math.round(pa.gy * 4)},${this.mapBig},${this.s.space}`;
       if ((this.miniT += 1) % 2 === 0 && ((globalThis as any).__perfOld || key !== this.miniKey || now - this.miniAt > 120)) { this.miniKey = key; this.miniAt = now; this.drawMinimap(); } }
@@ -721,7 +737,7 @@ export class Hud {
     if (this.rideMode === 'riding') {
       const r = s.ride!; const left = Math.max(1, Math.ceil((r.len - r.s) / Math.max(4, r.v || 4)));
       const dn = DEST_BY_ID[r.dest]?.name;
-      txt = r.dest === 'field' ? $t('🚜 Utilajul lucrează pe rânduri…') : `${vic} ${dn ? 'Spre ' + dn.replace($t('Acasă'), $t('casă')) : DEST_TXT[r.dest] ?? $t('Pe drum')}${r.paused ? ' · ' + $t('⏸ oprit') : ''}${r.duo ? $t(' cu {0} 💕', nm) : ''}${r.paused ? '' : $t(' · mai ai ~{0} s', left)}`; go = '';
+      txt = r.dest === 'field' ? $t('🚜 Utilajul lucrează pe rânduri…') : `${vic} ${r.dest === 'home' ? $t('Spre casă') : dn ? $t('Spre {0}', dn) : DEST_TXT[r.dest] ?? $t('Pe drum')}${r.paused ? ' · ' + $t('⏸ oprit') : ''}${r.duo ? $t(' cu {0} 💕', nm) : ''}${r.paused ? '' : $t(' · mai ai ~{0} s', left)}`; go = '';
       if (r.kind === 'bike' || r.kind === 'scooter' || (r.kind === 'tractor' && r.dest !== 'field')) { pause = r.paused ? $t('▶ Pornește') : $t('⏸ Oprește'); back = r.from ? $t('↩ Întoarce') : ''; }
       const ns = s.rideNextStop(); if (ns) { stopAt = ns; stopName = $t('⤵ Oprește la {0} {1}', DEST_BY_ID[ns].icon, DEST_BY_ID[ns].name); }
     }

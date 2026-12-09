@@ -86,15 +86,24 @@ export function furEdge(c: CanvasRenderingContext2D, pts: Pt[], col: string, alp
 }
 
 // ---------- imaginile pastrate (blana) ----------
-interface Sprite { cv: HTMLCanvasElement; x: number; y: number; w: number; h: number }
+/** 1.18 (performanta, masurat pe S10): bucatile mici (talpi, brate, urechi, fundita, papion, fata) se deseneaza o data intr-o
+ *  imagine si apoi doar se lipesc (rotite / mutate cu poza). Inainte, fiecare hamster facea ~110 forme pe cadru. */
+export const PARTS = { on: true };
+(globalThis as any).__hamParts = PARTS;
+interface Sprite { cv: HTMLCanvasElement; x: number; y: number; w: number; h: number; bytes: number }
 const SPR = new Map<string, Sprite>();
+let SPR_BYTES = 0;
+/** memoria pentru imaginile pastrate ale personajelor (cap, fata, brate, talpi...) */
+export const SPR_MAX = { bytes: 36e6 };
+(globalThis as any).__sprStats = () => ({ n: SPR.size, mb: +(SPR_BYTES / 1e6).toFixed(1) });
 export function sprite(key: string, k: number, x: number, y: number, w: number, h: number, draw: (c: CanvasRenderingContext2D, k: number) => void): Sprite {
   const id = key + '@' + k; let s = SPR.get(id);
   if (!s) {
     const cv = document.createElement('canvas'); cv.width = Math.ceil(w * k); cv.height = Math.ceil(h * k);
     const c = cv.getContext('2d', { willReadFrequently: !(globalThis as any).__gpuCaches })!; c.scale(k, k); c.translate(-x, -y); c.lineJoin = 'round'; c.lineCap = 'round';
-    draw(c, k); s = { cv, x, y, w, h }; SPR.set(id, s);
-  }
+    draw(c, k); s = { cv, x, y, w, h, bytes: cv.width * cv.height * 4 }; SPR.set(id, s); SPR_BYTES += s.bytes;
+    if (SPR_BYTES > SPR_MAX.bytes || SPR.size > 1500) for (const [key, o] of SPR) { if (SPR_BYTES <= SPR_MAX.bytes * 0.8 && SPR.size <= 1200) break; SPR.delete(key); SPR_BYTES -= o.bytes; } // cele nefolosite de mult
+  } else { SPR.delete(id); SPR.set(id, s); } // folosita acum: trece la coada (cele din fata sunt cele nefolosite de mult)
   return s;
 }
 /** rezolutia imaginii: dupa cat de mare apare personajul pe ecran (trepte, ca sa nu refacem mereu) */
@@ -159,12 +168,18 @@ function bodySprite(id: HamId, back: boolean, k: number) {
 // ---------- bucatile desenate la fiecare cadru ----------
 /** urechea din partea departata, la personajul intors: mai retrasa (in spatele capului), nu plutind deasupra. */
 export const EAR_TUCK = { on: true };
-function drawEar(c: CanvasRenderingContext2D, L: HamLook, side: number, part: 'back' | 'front', wig: number, fromBehind: boolean) {
+function drawEar(c: CanvasRenderingContext2D, id: HamId, side: number, part: 'back' | 'front', wig: number, fromBehind: boolean, k: number) {
   const far = EAR_TUCK.on && !fromBehind ? Math.max(0, Math.min(1, TURN * side / 0.6)) : 0;
   if (far > 0.5 && part === 'front') return; // ramane in spatele capului, capul ii acopera baza
   c.save(); c.translate(turnX(side * 36, 62, 0.8 - 0.5 * far) - side * 3 * far, -44 + 9 * far); c.rotate(side * (0.42 + wig * 0.35 + 0.12 * far));
-  if (part === 'back') { ell(c, 0, 0, 16.5, 15.5); c.fillStyle = L.ear; c.fill(); c.lineWidth = 3.2; c.strokeStyle = O; c.stroke(); c.restore(); return; }
-  c.save(); c.beginPath(); c.rect(-30, -30, 60, 36); c.clip();
+  if (PARTS.on) blit(c, sprite(`er-${id}-${side}-${part}-${fromBehind ? 1 : 0}`, k, -19, -18, 38, 33, cc => paintEar(cc, LOOK[id], side, part, fromBehind)));
+  else paintEar(c, LOOK[id], side, part, fromBehind);
+  c.restore();
+}
+/** urechea in sistemul ei (deja mutata si rotita) */
+function paintEar(c: CanvasRenderingContext2D, L: HamLook, side: number, part: 'back' | 'front', fromBehind: boolean) {
+  if (part === 'back') { ell(c, 0, 0, 16.5, 15.5); c.fillStyle = L.ear; c.fill(); c.lineWidth = 3.2; c.strokeStyle = O; c.stroke(); return; }
+  c.save(); c.save(); c.beginPath(); c.rect(-30, -30, 60, 36); c.clip();
   ell(c, 0, 0, 16.5, 15.5); c.fillStyle = L.ear; c.fill();
   if (!fromBehind) { const g = c.createRadialGradient(-side, 2, 1, 0, 2, 11); g.addColorStop(0, rgba(L.earIn, 1)); g.addColorStop(0.7, rgba(L.earIn, 0.9)); g.addColorStop(1, rgba(L.earIn, 0)); c.fillStyle = g; ell(c, 0, 2.5, 11, 10.5); c.fill(); }
   else { c.fillStyle = rgba(L.shade, 0.35); ell(c, 2, 4, 11, 9); c.fill(); }
@@ -320,23 +335,44 @@ function drawFace(c: CanvasRenderingContext2D, id: HamId, p: Pose, t: number) {
   }
 }
 
+// 1.18: fata ca imagine pastrata. Se schimba doar cand se schimba ochii / gura / sprancenele / obrajii / privirea / intoarcerea.
+// Ce se misca singur in timp (ochi-inima, stea, spirala, gura care tipa / saliva, lacrimi, muci) se deseneaza ca inainte.
+const TIMED_EYES = new Set(['heart', 'star', 'spiral']), TIMED_MOUTH = new Set(['scream', 'drool']);
+const faceStill = (p: Pose) => !FACE_HOOK.eye && !FACE_HOOK.mouth && !FACE_HOOK.after && !TIMED_EYES.has(p.eyes) && !(p.eyesR && TIMED_EYES.has(p.eyesR))
+  && !TIMED_MOUTH.has(p.mouth) && !(p.tears > 0) && !(p.snot > 0);
+function faceSprite(id: HamId, p: Pose, k: number) {
+  // rotunjite sub un pixel (privirea, obrajii), ca sa se refoloseasca
+  const pdx = Math.round(p.pupilDx * 4) / 4, pdy = Math.round(p.pupilDy * 4) / 4, bl = Math.round(p.blush * 20) / 20;
+  const key = `fc-${id}-${p.eyes}-${p.eyesR ?? ''}-${p.mouth}-${p.brows}-${bl}-${pdx}-${pdy}-${TURN}`;
+  return sprite(key, k, -80, -32, 160, 78, cc => {
+    const q = { ...p, pupilDx: pdx, pupilDy: pdy, blush: bl };
+    if (TURN) cc.clip(geo(id).headP); // intors: obrajii nu ies din contur
+    drawFace(cc, id, q, 0);
+  });
+}
+
 /** capul complet, in coordonatele capului (centru 0,0). Folosit si pentru „doar capul” (pat, cada) */
 function drawHead(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, t: number, o: Outfit | undefined, k: number) {
   const L = LOOK[id], back = p.back, head = o?.head && o.head !== 'none' ? o.head : '';
   const hide = wearHides(head);
   if (head) drawHeadWear(ctx, head, 'behind', back, t);
-  if (!hide.ears) for (const side of [-1, 1]) drawEar(ctx, L, side, 'back', p.earWiggle, back);
+  if (!hide.ears) for (const side of [-1, 1]) drawEar(ctx, id, side, 'back', p.earWiggle, back, k);
   blit(ctx, headSprite(id, back, k));
   if (p.sickTint > 0) { ctx.save(); ctx.clip(geo(id).headP); ctx.fillStyle = `rgba(150,210,120,${0.42 * p.sickTint})`; ctx.fillRect(-80, -70, 160, 140); ctx.restore(); }
-  if (!hide.ears) for (const side of [-1, 1]) drawEar(ctx, L, side, 'front', p.earWiggle, back);
+  if (!hide.ears) for (const side of [-1, 1]) drawEar(ctx, id, side, 'front', p.earWiggle, back, k);
   if (!back) {
-    if (TURN) { ctx.save(); ctx.clip(geo(id).headP); drawFace(ctx, id, p, t); ctx.restore(); } else drawFace(ctx, id, p, t); // intors: obrajii nu ies din contur
+    if (PARTS.on && faceStill(p)) blit(ctx, faceSprite(id, p, k));
+    else if (TURN) { ctx.save(); ctx.clip(geo(id).headP); drawFace(ctx, id, p, t); ctx.restore(); } else drawFace(ctx, id, p, t); // intors: obrajii nu ies din contur
     const face = o?.face && o.face !== 'none' ? o.face : '';
     if (face) at(ctx, 0, () => drawFaceWear(ctx, face, t));
   } else {
     ctx.strokeStyle = rgba(O, 0.5); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(-8, 44); ctx.quadraticCurveTo(0, 40, 8, 44); ctx.stroke();
   }
-  if (!head && id === 'bubu') drawBowId(ctx, back ? 31 : turnX(-31, 62, 0.8), back ? 0.28 : -0.28);
+  if (!head && id === 'bubu') {
+    const bx = back ? 31 : turnX(-31, 62, 0.8), br = back ? 0.28 : -0.28;
+    if (PARTS.on) { ctx.save(); ctx.translate(bx, 0); blit(ctx, sprite(`bow-${back ? 'b' : 'f'}`, k, -34, -79, 68, 66, cc => drawBowId(cc, 0, br))); ctx.restore(); }
+    else drawBowId(ctx, bx, br);
+  }
   if (head) { ctx.save(); ctx.translate(turnX(0) * 0.35, 0); drawHeadWear(ctx, head, 'front', back, t); ctx.restore(); }
   if (p.vein > 0) { ctx.save(); ctx.translate(back ? -34 : 34, -26); ctx.scale(1 / HS, 1 / HS); drawVein(ctx, 0, 0, p.vein, t); ctx.restore(); }
   if (p.sweat > 0) { ctx.save(); ctx.translate(-48, -12); ctx.scale(1 / HS, 1 / HS); drawSweat(ctx, 0, 0, p.sweat, t); ctx.restore(); }
@@ -344,17 +380,11 @@ function drawHead(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, t: number, 
 }
 
 const ARM_OFS = -0.25;
-function drawArm(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, side: -1 | 1, ang: number, hipD: number, o: Outfit | undefined, t: number) {
-  const L = LOOK[id];
-  const sx = turnX(side * 36, 50, 0.7) + hipD * 0.5, tg = p.reach?.[side < 0 ? 0 : 1];
-  // spre o tinta (ghidon, volan, mijlocul lui): bratul se intinde pana acolo, cu aceeasi forma
-  const len = tg ? Math.max(8, Math.min(34, Math.hypot(tg.x / HS - sx, tg.y / HS + 52) - 18)) : 15;
-  ctx.save(); ctx.translate(sx, -52); ctx.rotate(tg ? Math.atan2(tg.y / HS + 52, tg.x / HS - sx) - Math.PI / 2 : side < 0 ? ang + ARM_OFS : -(ang + ARM_OFS));
-  ctx.translate(0, len - 15);
+/** bratul in sistemul lui: de la umar in jos, cu maneca si labuta */
+function paintArm(ctx: CanvasRenderingContext2D, L: HamLook, len: number, sl: ReturnType<typeof sleeveOf>) {
   ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(0, 15 - len); ctx.lineTo(0, 15); ctx.lineWidth = 16; ctx.strokeStyle = O; ctx.stroke();
   ctx.lineWidth = 10.4; ctx.strokeStyle = L.body; ctx.stroke();
-  const sl = o?.body && o.body !== 'none' ? sleeveOf(o.body) : null;
   if (sl) {
     ctx.beginPath(); ctx.moveTo(0, 13 - len); ctx.lineTo(0, sl.len); ctx.lineWidth = 17.5; ctx.strokeStyle = O; ctx.stroke(); ctx.lineWidth = 12; ctx.strokeStyle = sl.col; ctx.stroke();
     if (sl.cuff) { ctx.beginPath(); ctx.moveTo(-6, sl.len - 1); ctx.lineTo(6, sl.len - 1); ctx.lineWidth = 3.4; ctx.strokeStyle = sl.cuff; ctx.stroke(); }
@@ -362,6 +392,19 @@ function drawArm(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, side: -1 | 1
   }
   ell(ctx, 0, 18, 7.6, 7); ctx.fillStyle = L.paw; ctx.fill(); ctx.lineWidth = 2.6; ctx.strokeStyle = O; ctx.stroke();
   ctx.lineWidth = 1.4; ctx.strokeStyle = rgba(O, 0.55); for (const fx of [-2.6, 2.6]) { ctx.beginPath(); ctx.moveTo(fx, 25); ctx.lineTo(fx, 21.5); ctx.stroke(); }
+}
+function drawArm(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, side: -1 | 1, ang: number, hipD: number, o: Outfit | undefined, t: number, k: number) {
+  const L = LOOK[id];
+  const sx = turnX(side * 36, 50, 0.7) + hipD * 0.5, tg = p.reach?.[side < 0 ? 0 : 1];
+  // spre o tinta (ghidon, volan, mijlocul lui): bratul se intinde pana acolo, cu aceeasi forma
+  const len = tg ? Math.max(8, Math.min(34, Math.hypot(tg.x / HS - sx, tg.y / HS + 52) - 18)) : 15;
+  ctx.save(); ctx.translate(sx, -52); ctx.rotate(tg ? Math.atan2(tg.y / HS + 52, tg.x / HS - sx) - Math.PI / 2 : side < 0 ? ang + ARM_OFS : -(ang + ARM_OFS));
+  ctx.translate(0, len - 15);
+  const sl = o?.body && o.body !== 'none' ? sleeveOf(o.body) : null;
+  // bratul obisnuit (lungimea 15) e o imagine pastrata; spre ghidon / volan (lungime variabila) se deseneaza ca inainte
+  if (PARTS.on && len === 15) blit(ctx, sprite(`ar-${id}-${sl ? sl.col + sl.len + (sl.cuff ?? '') : '-'}`, k, -11, -12, 22, 40, cc => paintArm(cc, L, 15, sl)));
+  else paintArm(ctx, L, len, sl);
+  ctx.lineCap = 'round';
   const pr = side < 0 ? p.propL : p.propR, prr = side < 0 ? p.propRotL : p.propRotR;
   if (pr !== 'none') { ctx.translate(0, 13 / HS); ctx.scale(1 / HS, 1 / HS); ctx.rotate(prr * (side < 0 ? 1 : -1) - (side < 0 ? ARM_OFS : -ARM_OFS)); drawProp(ctx, pr, O, t); }
   ctx.restore();
@@ -375,17 +418,22 @@ function drawLegs(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, legCol?: st
     ctx.lineWidth = 19; ctx.strokeStyle = O; ctx.stroke(); ctx.lineWidth = 13.4; ctx.strokeStyle = legCol ?? L.body; ctx.stroke();
   }
 }
-function drawFeet(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, back: boolean) {
+function drawFeet(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, back: boolean, k: number) {
   const L = LOOK[id];
   for (const side of [-1, 1] as const) {
     const lift = (side < 0 ? p.legL : p.legR) / HS, ox = (side < 0 ? p.legLx : p.legRx) / HS, fa = p.feetAt?.[side < 0 ? 0 : 1];
     ctx.save(); if (fa) ctx.translate(fa.x / HS, fa.y / HS); else ctx.translate(turnX(side * 23, 50, 0.7) + ox, -4 - lift);
-    ell(ctx, 0, 0, 14.5, 8.2); ctx.fillStyle = back ? L.body : L.paw; ctx.fill(); ctx.lineWidth = 2.8; ctx.strokeStyle = O; ctx.stroke();
-    ctx.fillStyle = L.pawDark;
-    if (!back) { ell(ctx, 0, 1.5, 5, 3.4); ctx.fill(); for (const tx of [-7, 0, 7]) { ell(ctx, tx, -3.6, 2.1, 1.8); ctx.fill(); } }
-    else { ctx.fillStyle = L.paw; ell(ctx, 0, 3, 10, 4); ctx.fill(); }
+    if (PARTS.on) blit(ctx, sprite(`ft-${id}-${back ? 'b' : 'f'}`, k, -18, -12, 36, 24, cc => paintFoot(cc, L, back)));
+    else paintFoot(ctx, L, back);
     ctx.restore();
   }
+}
+/** o talpa, centrata in 0,0 */
+function paintFoot(ctx: CanvasRenderingContext2D, L: HamLook, back: boolean) {
+  ell(ctx, 0, 0, 14.5, 8.2); ctx.fillStyle = back ? L.body : L.paw; ctx.fill(); ctx.lineWidth = 2.8; ctx.strokeStyle = O; ctx.stroke();
+  ctx.fillStyle = L.pawDark;
+  if (!back) { ell(ctx, 0, 1.5, 5, 3.4); ctx.fill(); for (const tx of [-7, 0, 7]) { ell(ctx, tx, -3.6, 2.1, 1.8); ctx.fill(); } }
+  else { ctx.fillStyle = L.paw; ell(ctx, 0, 3, 10, 4); ctx.fill(); }
 }
 
 /**
@@ -410,24 +458,24 @@ function drawHamsterAt(ctx: CanvasRenderingContext2D, id: HamId, p: Pose, x: num
   const longGown = body === 'mireasa' || body === 'rochie';
   const arms: [-1 | 1, number][] = [[-1, p.armL], [1, p.armR]];
   const up = (a: number) => a + ARM_OFS >= 1.75;
-  if (back) for (const [side, ang] of arms) if (!up(ang)) drawArm(ctx, id, p, side, ang, hipD, o, t);
+  if (back) for (const [side, ang] of arms) if (!up(ang)) drawArm(ctx, id, p, side, ang, hipD, o, t, k);
   if (p.feetAt) drawLegs(ctx, id, p, ({ salopeta: '#4a7bd0', costum: '#2f3b5c', mire: '#23232b', pijama: '#bfe0ff' } as Record<string, string>)[body]);
-  if (longGown) drawFeet(ctx, id, p, back);
+  if (longGown) drawFeet(ctx, id, p, back, k);
   if (body) drawBodyWear(ctx, body, 'behind', back, geo(id).bodyP, hipD, t);
   ctx.save(); ctx.translate(hipD, 0); blit(ctx, bodySprite(id, back, k));
   if (p.sickTint > 0) { ctx.clip(geo(id).bodyP); ctx.fillStyle = `rgba(150,210,120,${0.42 * p.sickTint})`; ctx.fillRect(-70, -100, 140, 110); }
   ctx.restore();
   if (back) { ell(ctx, hipD, -12, 8, 6.5); ctx.fillStyle = LOOK[id].body; ctx.fill(); ctx.lineWidth = 2.6; ctx.strokeStyle = O; ctx.stroke(); }
   if (body) drawBodyWear(ctx, body, 'front', back, geo(id).bodyP, hipD, t);
-  if (!longGown) drawFeet(ctx, id, p, back);
+  if (!longGown) drawFeet(ctx, id, p, back, k);
   if (o?.pin && !back) drawPinWear(ctx, o.pin, t);
-  if (!back) for (const [side, ang] of arms) if (!up(ang)) drawArm(ctx, id, p, side, ang, hipD, o, t);
+  if (!back) for (const [side, ang] of arms) if (!up(ang)) drawArm(ctx, id, p, side, ang, hipD, o, t, k);
   ctx.save(); ctx.translate(p.headDx / HS, HEAD_Y + p.headDy / HS); ctx.rotate(p.headRot);
   drawHead(ctx, id, p, t, o, k);
   ctx.restore();
   if (neck) drawNeckWear(ctx, neck, back, t);
-  else if (id === 'dudu' && !back && body !== 'costum' && body !== 'mire' && body !== 'hanorac' && body !== 'geaca') { ctx.save(); ctx.translate(turnX(0, 50, 0.7), 0); ctx.scale(turnK(0, 50, 0.7), 1); drawBowtieId(ctx); ctx.restore(); }
+  else if (id === 'dudu' && !back && body !== 'costum' && body !== 'mire' && body !== 'hanorac' && body !== 'geaca') { ctx.save(); ctx.translate(turnX(0, 50, 0.7), 0); ctx.scale(turnK(0, 50, 0.7), 1); if (PARTS.on) blit(ctx, sprite('btie', k, -26, -69, 52, 28, cc => drawBowtieId(cc))); else drawBowtieId(ctx); ctx.restore(); }
   if (body) drawBodyWear(ctx, body, 'collar', back, geo(id).bodyP, hipD, t);
-  for (const [side, ang] of arms) if (up(ang)) drawArm(ctx, id, p, side, ang, hipD, o, t);
+  for (const [side, ang] of arms) if (up(ang)) drawArm(ctx, id, p, side, ang, hipD, o, t, k);
   ctx.restore();
 }

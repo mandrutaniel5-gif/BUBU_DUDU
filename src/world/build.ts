@@ -3,6 +3,7 @@ import { fillTextIcons } from '../ui/icons';
 import { drawRoadSign } from './signs';
 import { iso, isoBox, boxOf, tilePath, type Pt } from './iso';
 import { heartPath } from '../char/draw';
+import { sprite, bucket, blit, PARTS } from '../char/hamster';
 import { drawItem } from './items';
 import { drawWell } from './garden';
 import type { Furn } from './map';
@@ -85,6 +86,11 @@ export function drawBuildType(ctx: CanvasRenderingContext2D, f: Furn, t: number,
     case 'fireplace': {
       // soba de teracota (placi crem, soclu si coronita de caramida); fara horn: fumul iese pe hornul casei
       const fuel = (globalThis as any).__fireFuel ?? 0;
+      // 1.18 (masurat): cat arde focul, soba se redesena toata la fiecare cadru (~190 de comenzi). Corpul (placi, rosturi,
+      // flori, usita) e acum o imagine pastrata; doar flacarile, lumina si bara de lemne se deseneaza viu.
+      const c = iso(gx + 0.5, gy + 0.85, 17);
+      const L0 = iso(gx, gy + 1).x - 6, R0 = iso(gx + 1, gy).x + 6, T0 = iso(gx, gy, 56).y - 8, B0 = iso(gx + 1, gy + 1, 0).y + 6;
+      const stove = (ctx: CanvasRenderingContext2D) => {
       isoBox(ctx, gx + 0.1, gy + 0.1, 0.8, 0.8, 7, { top: '#c0573e', left: '#a84a35', right: '#8e3d2b' });
       isoBox(ctx, gx + 0.15, gy + 0.15, 0.7, 0.7, 36, { top: '#f6ead8', left: '#f1dfc8', right: '#dcc3a6' }, 7);
       ctx.strokeStyle = 'rgba(160,110,80,.55)'; ctx.lineWidth = 1;
@@ -97,9 +103,10 @@ export function drawBuildType(ctx: CanvasRenderingContext2D, f: Furn, t: number,
       for (const [u, z] of [[0.27, 34], [0.73, 16]]) { const q = iso(gx + 0.15 + u * 0.7, gy + 0.85, z); ctx.fillStyle = '#5b8fd6'; for (let k = 0; k < 4; k++) { ctx.beginPath(); ctx.arc(q.x + Math.cos(k * 1.57) * 2.2, q.y + Math.sin(k * 1.57) * 2.2, 1.6, 0, 7); ctx.fill(); } }
       isoBox(ctx, gx + 0.08, gy + 0.08, 0.84, 0.84, 5, { top: '#f9efe2', left: '#c0573e', right: '#a84a35' }, 43);
       // usita focului (pe fata din fata)
-      const c = iso(gx + 0.5, gy + 0.85, 17);
       ctx.fillStyle = '#5a5a66'; ctx.strokeStyle = O; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(c.x - 10, c.y - 9, 20, 16, 4); ctx.fill(); ctx.stroke();
       ctx.fillStyle = fuel > 0 ? '#ff8c42' : '#2a1a1a'; ctx.beginPath(); ctx.roundRect(c.x - 7, c.y - 6, 14, 10, 3); ctx.fill();
+      };
+      if (PARTS.on) blit(ctx, sprite(`stove-${gx},${gy}-${fuel > 0 ? 1 : 0}`, bucket(ctx), L0, T0, R0 - L0, B0 - T0, stove)); else stove(ctx);
       if (fuel > 0) for (let i = 0; i < 3; i++) { const fh = 3 + Math.sin(t * 14 + i * 2) * 1.5 + fuel / 50; ctx.fillStyle = i === 1 ? '#ffd23f' : '#ff6b3d'; ctx.beginPath(); ctx.moveTo(c.x - 7 + i * 4.5, c.y + 3); ctx.quadraticCurveTo(c.x - 5 + i * 4.5, c.y + 3 - fh * 2, c.x - 3 + i * 4.5, c.y + 3); ctx.fill(); }
       if (fuel > 0) { const g2 = ctx.createRadialGradient(c.x, c.y, 4, c.x, c.y, 120); g2.addColorStop(0, `rgba(255,150,60,${0.18 + night * 0.25})`); g2.addColorStop(1, 'rgba(255,150,60,0)'); ctx.fillStyle = g2; ctx.beginPath(); ctx.arc(c.x, c.y, 120, 0, 7); ctx.fill(); }
       // bara de combustibil (jos, deasupra sobei)

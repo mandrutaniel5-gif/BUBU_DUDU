@@ -83,13 +83,28 @@ export class Game {
 
   start() {
     // cel mult 60 de cadre pe secunda (si pe ecranele de 120 Hz); in modul eco 30 cand nu se misca nimic
-    const loop = (t: number) => {
+    // 1.18 (masurat pe S10): la 30 de cadre pe secunda, bucla era trezita de ecran la FIECARE reimprospatare (60/s) doar ca
+    // sa constate ca nu are nimic de facut; fiecare trezire costa procesul de pagina + compozitorul (~15% procesor).
+    // Acum, dupa un cadru, bucla doarme pana cu ~9 ms inainte de urmatorul si abia atunci cere reimprospatarea ecranului
+    // (cadrul ramane aliniat la ecran, deci la fel de neted). La 60 de cadre (minijocuri, drum) totul ramane ca inainte.
+    let fpsNow = 60;
+    const next = () => {
+      if (fpsNow <= 31 && this.last && !(globalThis as any).__perfOld && !(globalThis as any).__loopOld) { // __loopOld: comparatie in teste
+        const wait = this.last + 1000 / fpsNow - 9 - performance.now();
+        if (wait > 2) { setTimeout(() => requestAnimationFrame(loop), wait); return; }
+      }
       requestAnimationFrame(loop);
+    };
+    const loop = (t: number) => {
+      try { frame(t); } finally { next(); }
+    };
+    const frame = (t: number) => {
       const want = (this.scene as { wantFps?: () => number } | null)?.wantFps?.() ?? 60;
       // cat cere scena (1.17: nu mai depinde de Eco; vezi WorldScene.wantFps si setarea Fluiditate maxima).
       // Ritm adaptiv: daca aparatul nu tine 60 constant (cadre neregulate 17/25/17 ms se vad sacadat, desi contorul arata 48+),
       // trecem la 30 constant, care e neted, si mai incercam 60 dupa o vreme.
       const fps = Math.min(60, want, t < this.pace30Until ? 30 : 60);
+      fpsNow = fps;
       if (this.last && t - this.last < 1000 / fps - 3) return;
       if (this.last) this.pace(t - this.last, fps, t);
       const dt = Math.min(0.05, (t - (this.last || t)) / 1000) * this.timeScale;

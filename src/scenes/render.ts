@@ -147,6 +147,17 @@ export function drawWorld(scene: WorldScene, ctx: CanvasRenderingContext2D) {
     const sb = (globalThis as any).__stand ?? {};
     const hk = [st.lampOn, st.clogged, st.tubDirty, Math.round(((st.bathFoam as number) ?? 0) * 4), st.fridgeDirty, st.dishesDirty, st.tvBroken, sb.broken, sb.open, scene.placedVersion, lit2, ch0 ? 0 : 1].join('|');
     if (hk !== scene.homeKey) { if (scene.homeKey) { if (baking) scene.floorChunks.invalidate(HOME_BOX); scene.sprites.clear(); } scene.homeKey = hk; }
+    // 1.17.5 (raport 07.12 „am plantat in padure dar nu se vad”): ce ati pus in afara curtii (puieti in padure) e tot
+    // „copt” in podea, dar se refacea doar casa: bucata din padure ramanea veche. Refacem si locul fiecarui obiect pus/scos/crescut.
+    if (baking && scene.space === 'world') {
+      const now: Record<string, string> = {};
+      for (const f of FURNITURE) if (f.id.startsWith('p-')) now[f.id] = `${f.type}|${f.gx},${f.gy}`;
+      const last = scene.bakedPlaced;
+      if (last) for (const id of new Set([...Object.keys(now), ...Object.keys(last)])) if (now[id] !== last[id]) {
+        for (const v of [now[id], last[id]]) if (v) { const [, xy] = v.split('|'); const [gx, gy] = xy.split(',').map(Number); scene.floorChunks.invalidate(screenBox({ id, type: 'tree', gx, gy, w: 1, d: 1 } as Furn)); }
+      }
+      scene.bakedPlaced = now;
+    }
   }
   const PF = (globalThis as any).__prof as Record<string, number> | undefined; let pt = performance.now();
   const lap = (k: string) => { if (!PF) return; if ((globalThis as any).__flush) ctx.getImageData(0, 0, 1, 1); const n = performance.now(); PF[k] = (PF[k] ?? 0) + n - pt; pt = n; };
@@ -197,7 +208,8 @@ export function drawWorld(scene: WorldScene, ctx: CanvasRenderingContext2D) {
   // sortare in adancime: obiectele vii, personajele, masinile, satenii...
   const items: DItem[] = [];
   // 1.14.1: iarba inalta se sorteaza in adancime (desenata pe podea trecea prin copacii din fata ei)
-  if (!ch0 && home) for (const k in scene.w.grass ?? {}) { const [x, y] = k.split(',').map(Number); if (!seen(x, y)) continue; const lv = scene.w.grass![k]; items.push({ x0: x + 0.15, y0: y + 0.15, x1: x + 0.85, y1: y + 0.85, mx: 40, h: 40, draw: () => drawTallGrass(ctx, x, y, lv, scene.time), k: 'iarba' }); }
+  // 1.17.5: iarna iarba inalta e sub zapada (nu se deseneaza)
+  if (!ch0 && home && season() !== 'winter') for (const k in scene.w.grass ?? {}) { const [x, y] = k.split(',').map(Number); if (!seen(x, y)) continue; const lv = scene.w.grass![k]; items.push({ x0: x + 0.15, y0: y + 0.15, x1: x + 0.85, y1: y + 0.85, mx: 40, h: 40, draw: () => drawTallGrass(ctx, x, y, lv, scene.time), k: 'iarba' }); }
   const onBike = (scene.me.riding && scene.me.rideKind === 'bike') || (scene.sameArea() && scene.partner.riding && scene.partner.rideKind === 'bike');
   const onScoot = (scene.me.riding && scene.me.rideKind === 'scooter') || (scene.sameArea() && scene.partner.riding && scene.partner.rideKind === 'scooter');
   const onTractor = (scene.me.riding && scene.me.rideKind === 'tractor') || (scene.sameArea() && scene.partner.riding && scene.partner.rideKind === 'tractor');

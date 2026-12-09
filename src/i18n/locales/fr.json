@@ -3319,5 +3319,10 @@
  "⬅ Înapoi la magazin": "⬅ Retour à la boutique",
  "🛒 Supermarketul cumpără": "🛒 Le supermarché achète",
  "Alege produsul și câte bucăți vinzi.": "Choisis le produit et combien tu en vends.",
- "ai {0} · {1} lei bucata": "tu en as {0} · {1} lei pièce"
+ "ai {0} · {1} lei bucata": "tu en as {0} · {1} lei pièce",
+ "💒 V-ați cununat deja. Casă de piatră! 💕": "💒 Vous êtes déjà mariés. Pour la vie ! 💕",
+ "🔨 Construiți acasă, în curte (în apartament nu se poate)": "🔨 Construisez à la maison, dans la cour (pas dans l'appartement)",
+ "🧹 Am strâns {0} construcții puse una peste alta (materialele s-au întors)": "🧹 {0} constructions posées l'une sur l'autre ont été rangées (matériaux rendus)",
+ "❄️ E zăpadă: iarna iarba nu crește": "❄️ Il y a de la neige : l'herbe ne pousse pas en hiver",
+ "Spre {0}": "Vers {0}"
 }
