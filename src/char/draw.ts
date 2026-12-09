@@ -576,7 +576,9 @@ export function drawProp(ctx: CanvasRenderingContext2D, prop: PropType, O: strin
       break;
     case 'axe': // toporul: coada de lemn, lama de fier
       ctx.fillStyle = '#9b6b3e'; ctx.beginPath(); ctx.roundRect(-2.5, -6, 5, 34, 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#b8c0c8'; ctx.beginPath(); ctx.moveTo(2, 18); ctx.lineTo(15, 14); ctx.quadraticCurveTo(19, 23, 15, 32); ctx.lineTo(2, 28); ctx.closePath(); ctx.fill(); ctx.stroke();
+      // tăișul în prelungirea cozii: când lovește (coada spre copac), tăișul intră în copac, nu stă în sus
+      ctx.fillStyle = '#b8c0c8'; ctx.beginPath(); ctx.moveTo(-4, 20); ctx.lineTo(4, 20); ctx.lineTo(9, 33); ctx.quadraticCurveTo(0, 39, -9, 33); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(-6, 33.5); ctx.quadraticCurveTo(0, 37, 6, 33.5); ctx.stroke();
       break;
     case 'pickaxe':
       ctx.fillStyle = '#9b6b3e'; ctx.beginPath(); ctx.roundRect(-2.5, -6, 5, 34, 2); ctx.fill(); ctx.stroke();

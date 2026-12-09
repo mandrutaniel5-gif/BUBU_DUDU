@@ -37,6 +37,12 @@ function flower(c: C, x: number, y: number, r: number, col: string, mid = '#ffd2
   ell(c, x, y, r * 0.34, r * 0.34); c.fillStyle = mid; c.fill(); c.lineWidth = 1.2; c.stroke();
 }
 
+function rose(c: C, x: number, y: number, r: number) {
+  ell(c, x, y, r, r * 0.9); st(c, lin(c, y - r, y + r, '#ff6b8a', '#c81d45'), 1.6);
+  c.strokeStyle = 'rgba(110,0,30,0.65)'; c.lineWidth = 1.2; c.beginPath(); c.arc(x, y, r * 0.55, 0.3, 4.6); c.stroke(); c.beginPath(); c.arc(x + 0.6, y - 0.4, r * 0.25, 2, 6.5); c.stroke();
+  for (const s of [-1, 1]) { c.beginPath(); c.ellipse(x + s * r * 1.15, y + r * 0.6, r * 0.6, r * 0.32, s * 0.5, 0, TAU); st(c, '#5fae5a', 1.3); }
+}
+
 export interface Sleeve { col: string; len: number; cuff?: string }
 const SLEEVES: Record<string, Sleeve> = {
   ie: { col: '#fffaf0', len: 16, cuff: '#d62828' }, rochita: { col: '#f7a8b8', len: 7, cuff: '#ffffff' }, tricou: { col: '#9ccbf0', len: 8, cuff: '#7fb3de' },
@@ -65,6 +71,26 @@ export function drawBodyWear(c: C, id: string, layer: 'behind' | 'front' | 'coll
     const n = Math.max(3, Math.round(wBot / 8)); for (let i = 0; i < n; i++) { const x0 = -wBot + (2 * wBot) * i / n, x1 = -wBot + (2 * wBot) * (i + 1) / n; c.quadraticCurveTo((x0 + x1) / 2, yBot + scallop, x1, yBot); }
     c.bezierCurveTo(wBot - 4, yBot - 12, wTop + 6, y0 + 10, wTop, y0); c.closePath();
   };
+  /** fusta de rochie (1.18.1): clopot - ingusta la talie, se deschide jos; tivul valurit e putin curbat in jos (ca un cerc vazut de sus) */
+  const bell = (y0: number, wTop: number, wBot: number, yH: number, waves: number, amp: number, dip = 4) => {
+    const h = yH - y0, yy = (x: number) => yH + dip * (1 - (x / wBot) ** 2);
+    c.beginPath(); c.moveTo(-wTop, y0);
+    c.bezierCurveTo(-wTop - 2, y0 + h * 0.42, -wBot + 7, yH - h * 0.26, -wBot, yy(-wBot));
+    for (let i = 0; i < waves; i++) { const x0 = -wBot + 2 * wBot * i / waves, x1 = -wBot + 2 * wBot * (i + 1) / waves, xm = (x0 + x1) / 2; c.quadraticCurveTo(xm, yy(xm) + amp, x1, yy(x1)); }
+    c.bezierCurveTo(wBot - 7, yH - h * 0.26, wTop + 2, y0 + h * 0.42, wTop, y0); c.closePath();
+  };
+  /** faldurile: fasii mai deschise / mai inchise care pornesc din talie si se rasfira spre tiv */
+  const pleats = (y0: number, wTop: number, wBot: number, yH: number, n: number, dark: string, light: string) => {
+    for (let i = 0; i <= n; i++) {
+      const k = -1 + 2 * i / n, xt = k * wTop * 0.8, xb = k * wBot * 0.95;
+      c.beginPath(); c.moveTo(xt, y0 + 2); c.quadraticCurveTo(xt + (xb - xt) * 0.35, (y0 + yH) / 2, xb, yH + 10);
+      c.lineWidth = i % 2 ? 6 : 4; c.strokeStyle = i % 2 ? dark : light; c.stroke();
+    }
+  };
+  /** panglica subtire de la talie (sub barbie) */
+  const waist = (y: number, col: string | CanvasGradient, w: number) => { c.beginPath(); c.moveTo(-41, y - 1); c.quadraticCurveTo(0, y + 3, 41, y - 1); c.lineWidth = w + 2.8; c.strokeStyle = O; c.stroke(); c.lineWidth = w; c.strokeStyle = col; c.stroke(); };
+  /** conturul corpului doar deasupra taliei (sub fusta nu se mai vede forma corpului) */
+  const outlineAbove = (y: number) => { c.save(); c.beginPath(); c.rect(-90, -130, 180, 130 + y); c.clip(); outline(); c.restore(); };
   switch (id) {
     case 'ie': if (layer !== 'front') break; inBody(() => {
       top(lin(c, -90, -16, '#fffaf0', '#f6ead6'), -16, 5); shade(c, 0.2);
@@ -115,16 +141,17 @@ export function drawBodyWear(c: C, id: string, layer: 'behind' | 'front' | 'coll
       c.strokeStyle = 'rgba(255,255,255,0.12)'; c.lineWidth = 1; for (let x = -60; x < 60; x += 4) { c.beginPath(); c.moveTo(x, -30); c.lineTo(x + 6, 4); c.stroke(); }
       shade(c, 0.2); hemLine(c, -32, 4, 2.4);
     }); outline(); break;
-    case 'rochita': {
+    case 'rochita': { // 1.18.1: rochita cu talia sus (sub barbie), fusta clopot cu falduri si volan alb; picioarele ies de sub tiv
+      const W0 = -45, H0 = -13;
       if (layer === 'front') {
-        inBody(() => { top('#f7a8b8', -30, 0); dots(c, '#fff', 2.6, 10, -100, -28); shade(c, 0.15); });
-        skirt(-34, 42, 58, -2, 5); c.fillStyle = lin(c, -34, 0, '#f9b7c5', '#ef8fa6'); c.fill();
-        c.save(); skirt(-34, 42, 58, -2, 5); c.clip(); dots(c, '#fff', 2.8, 11, -32, 6); c.strokeStyle = 'rgba(160,60,90,0.25)'; c.lineWidth = 1.6; for (const x of [-30, -12, 8, 26]) { c.beginPath(); c.moveTo(x * 0.7, -30); c.quadraticCurveTo(x, -16, x * 1.15, -2); c.stroke(); } c.restore();
-        skirt(-34, 42, 58, -2, 5); c.lineWidth = 2.6; c.strokeStyle = O; c.stroke();
-        c.fillStyle = '#fff'; for (let x = -54; x <= 54; x += 7.7) { ell(c, x, 0.5, 4, 2.6); c.fill(); }
-        c.beginPath(); c.roundRect(-44, -37, 88, 6, 3); st(c, '#ffffff', 2);
-        if (!back) bow(c, 0, -34, 0.42, 0, '#ff9dbb', '#ff6890'); else bow(c, 0, -34, 0.9, 0, '#ff9dbb', '#ff6890');
-        outline();
+        inBody(() => { top('#f7a8b8', W0, 0); dots(c, '#fff', 2.6, 10, -100, W0); shade(c, 0.15); });
+        bell(W0, 40, 61, H0 + 5, 9, 4, 3); st(c, '#ffffff', 2.4); // volanul alb de dedesubt
+        bell(W0, 40, 58, H0, 8, 4.5, 3); c.fillStyle = lin(c, W0, H0, '#f9bccb', '#ec86a0'); c.fill();
+        c.save(); bell(W0, 40, 58, H0, 8, 4.5, 3); c.clip(); dots(c, '#fff', 2.7, 11, W0 + 3, 10); pleats(W0, 40, 59, H0, 8, 'rgba(170,50,85,0.17)', 'rgba(255,255,255,0.24)'); c.restore();
+        bell(W0, 40, 58, H0, 8, 4.5, 3); c.lineWidth = 2.6; c.strokeStyle = O; c.stroke();
+        waist(W0, '#ffffff', 3.6);
+        if (back) bow(c, 0, W0 + 1, 0.85, 0, '#ff9dbb', '#ff6890'); else bow(c, 0, W0 + 2, 0.42, 0, '#ff9dbb', '#ff6890');
+        outlineAbove(W0);
       }
       if (layer === 'collar' && !back) for (const s of [-1, 1]) { c.beginPath(); c.moveTo(0, -55); c.quadraticCurveTo(s * 6, -46, s * 18, -50); c.quadraticCurveTo(s * 16, -57, s * 8, -58); c.closePath(); st(c, '#ffffff', 2); }
       break;
@@ -145,24 +172,26 @@ export function drawBodyWear(c: C, id: string, layer: 'behind' | 'front' | 'coll
       c.strokeStyle = 'rgba(30,60,25,0.5)'; c.lineWidth = 1; for (let x = -60; x <= 60; x += 4) { c.beginPath(); c.moveTo(x, -18); c.lineTo(x, -11); c.stroke(); }
       shade(c, 0.18); hemLine(c, -12, 5);
     }); outline(); break;
-    case 'rochie': {
+    case 'rochie': { // 1.18.1: rochie lunga de seara, pana la podea: talie sub barbie, satin cu falduri, trandafir la talie
+      const W0 = -45, H0 = 7;
+      if (layer === 'behind' && back) { bell(W0, 38, 74, H0 + 3, 1, 0, 8); st(c, '#8f0f2a', 2.4); }
       if (layer === 'front') {
-        const red = lin(c, -80, 4, '#de1f45', '#97102b');
+        const red = lin(c, -80, H0, '#e5294f', '#8f0f2a');
         inBody(() => {
-          if (!back) { top(red, -30, 0); c.fillStyle = 'rgba(255,255,255,0.22)'; ell(c, -18, -46, 6, 14, 0.3); c.fill(); }
-          else { c.beginPath(); c.moveTo(-70, -110); c.lineTo(70, -110); c.lineTo(70, -30); c.lineTo(-70, -30); c.closePath(); c.moveTo(-26, -110); c.lineTo(0, -44); c.lineTo(26, -110); c.closePath(); c.fillStyle = red; c.fill('evenodd'); }
+          if (!back) { top(red, W0, 0); c.fillStyle = 'rgba(255,255,255,0.22)'; ell(c, -18, -50, 5, 8, 0.3); c.fill(); }
+          else { c.beginPath(); c.moveTo(-70, -110); c.lineTo(70, -110); c.lineTo(70, W0); c.lineTo(-70, W0); c.closePath(); c.moveTo(-24, -110); c.lineTo(0, -52); c.lineTo(24, -110); c.closePath(); c.fillStyle = red; c.fill('evenodd'); }
           shade(c, 0.25);
         });
-        if (back) { c.lineWidth = 2.4; c.strokeStyle = O; c.beginPath(); c.moveTo(-20, -60); c.lineTo(0, -44); c.lineTo(20, -60); c.stroke(); }
-        skirt(-33, 40, 64, 3, 2); c.fillStyle = red; c.fill();
-        c.save(); skirt(-33, 40, 64, 3, 2); c.clip(); c.strokeStyle = 'rgba(80,0,20,0.35)'; c.lineWidth = 2; for (const x of [-36, -16, 6, 28]) { c.beginPath(); c.moveTo(x * 0.6, -30); c.quadraticCurveTo(x, -12, x * 1.25, 4); c.stroke(); }
-        c.fillStyle = 'rgba(255,255,255,0.2)'; ell(c, -26, -14, 5, 16, 0.2); c.fill();
-        for (let i = 0; i < 9; i++) { const a = 0.5 + 0.5 * Math.sin(t * 3 + i * 1.7); c.fillStyle = `rgba(255,240,200,${a})`; starPath(c, -40 + i * 10, -22 + (i % 3) * 8, 2.2, 0.8, 4, 0); c.fill(); }
+        bell(W0, 38, 70, H0, 11, 2, 7); c.fillStyle = red; c.fill();
+        c.save(); bell(W0, 38, 70, H0, 11, 2, 7); c.clip();
+        pleats(W0, 38, 70, H0, 10, 'rgba(70,0,18,0.30)', 'rgba(255,150,170,0.20)');
+        c.fillStyle = 'rgba(255,255,255,0.12)'; ell(c, -32, -14, 3, 14, 0.3); c.fill();
+        for (let i = 0; i < 10; i++) { const a = 0.5 + 0.5 * Math.sin(t * 3 + i * 1.7); c.fillStyle = `rgba(255,240,200,${a})`; starPath(c, -46 + i * 10, -26 + (i % 3) * 9, 2.2, 0.8, 4, 0); c.fill(); }
         c.restore();
-        skirt(-33, 40, 64, 3, 2); c.lineWidth = 2.6; c.strokeStyle = O; c.stroke();
-        c.beginPath(); c.roundRect(-44, -37, 88, 6, 3); st(c, lin(c, -37, -31, '#ffe27a', '#e3a91c'), 2);
-        if (!back) { ell(c, 0, -34, 4, 4); st(c, '#7fd8ff', 1.6); } else bow(c, 0, -34, 0.8, 0, '#e8304f', '#a8122f');
-        outline();
+        bell(W0, 38, 70, H0, 11, 2, 7); c.lineWidth = 2.6; c.strokeStyle = O; c.stroke();
+        waist(W0, lin(c, W0 - 2, W0 + 2, '#ffe27a', '#d89a12'), 3);
+        if (back) bow(c, 0, W0 + 1, 0.8, 0, '#e8304f', '#a8122f'); else rose(c, 20, W0 + 4, 6.5);
+        outlineAbove(W0);
       }
       break;
     }
@@ -199,23 +228,25 @@ export function drawBodyWear(c: C, id: string, layer: 'behind' | 'front' | 'coll
       }); outline();
       break;
     }
-    case 'mireasa': {
-      if (layer === 'behind' && back) { ell(c, 0, 2, 74, 12); st(c, '#fffdf8', 2.4); }
+    case 'mireasa': { // 1.18.1: rochie de mireasa lunga, cu trei straturi de tul pana la podea si trena in spate
+      const W0 = -45, H0 = 8;
+      if (layer === 'behind' && back) { ell(c, 0, H0, 84, 14); st(c, '#fffdf8', 2.4); }
       if (layer !== 'front') break;
       inBody(() => {
-        top('#fffdf8', -30, 0);
-        c.strokeStyle = '#e8dccb'; c.lineWidth = 1.2; for (let y = -96; y < -30; y += 6) for (let x = -60; x < 60; x += 8) { c.beginPath(); c.arc(x + (Math.round(y / 6) % 2 ? 4 : 0), y, 3, 0, Math.PI); c.stroke(); }
+        top('#fffdf8', W0, 0);
+        c.strokeStyle = '#e8dccb'; c.lineWidth = 1.2; for (let y = -96; y < W0; y += 6) for (let x = -60; x < 60; x += 8) { c.beginPath(); c.arc(x + (Math.round(y / 6) % 2 ? 4 : 0), y, 3, 0, Math.PI); c.stroke(); }
         shade(c, 0.12);
-        if (!back) for (let i = 0; i < 9; i++) { const a = 0.5 + 0.5 * Math.sin(t * 4 + i); c.fillStyle = `rgba(255,214,228,${a})`; ell(c, -24 + i * 6, -44 + (i % 2) * 5, 1.6, 1.6); c.fill(); }
       });
-      for (let layerN = 0; layerN < 3; layerN++) {
-        const w = 70 - layerN * 8, yb = 4 - layerN * 7;
-        skirt(-33, 40, w, yb, 4); c.fillStyle = layerN ? 'rgba(255,255,255,0.75)' : '#fffaf2'; c.fill(); c.lineWidth = 2; c.strokeStyle = layerN ? 'rgba(74,42,34,0.45)' : O; c.stroke();
+      for (let n = 0; n < 3; n++) {
+        const w = 78 - n * 9, yb = H0 - n * 11;
+        bell(W0, 38, w, yb, 13 - n * 2, 3.5, 6 - n); c.fillStyle = n ? 'rgba(255,255,255,0.82)' : lin(c, W0, yb, '#fffdf8', '#f3ebe2'); c.fill();
+        c.save(); bell(W0, 38, w, yb, 13 - n * 2, 3.5, 6 - n); c.clip(); pleats(W0, 38, w, yb, 9, 'rgba(150,120,110,0.12)', 'rgba(255,255,255,0.5)'); c.restore();
+        bell(W0, 38, w, yb, 13 - n * 2, 3.5, 6 - n); c.lineWidth = n ? 1.8 : 2.6; c.strokeStyle = n ? 'rgba(74,42,34,0.5)' : O; c.stroke();
       }
-      c.save(); skirt(-33, 40, 70, 4, 4); c.clip(); for (let i = 0; i < 12; i++) { const a = 0.5 + 0.5 * Math.sin(t * 3 + i * 1.3); c.fillStyle = `rgba(255,220,235,${a})`; starPath(c, -50 + i * 9, -14 + (i % 3) * 6, 2.2, 0.8, 4, 0); c.fill(); } c.restore();
-      c.beginPath(); c.roundRect(-44, -37, 88, 6, 3); st(c, '#f6d7e0', 2);
-      if (back) bow(c, 0, -34, 1.05, 0, '#ffe3ec', '#f3bfd0'); else { flower(c, -14, -34, 5, '#ffffff', '#ffd6e4'); flower(c, -4, -36, 4, '#ffd6e4', '#fff'); }
-      outline();
+      c.save(); bell(W0, 38, 78, H0, 13, 3.5, 6); c.clip(); for (let i = 0; i < 12; i++) { const a = 0.5 + 0.5 * Math.sin(t * 3 + i * 1.3); c.fillStyle = `rgba(255,220,235,${a})`; starPath(c, -54 + i * 10, -24 + (i % 3) * 8, 2.2, 0.8, 4, 0); c.fill(); } c.restore();
+      waist(W0, '#f6d7e0', 3.6);
+      if (back) bow(c, 0, W0 + 1, 1.05, 0, '#ffe3ec', '#f3bfd0'); else { flower(c, -10, W0 + 3, 5, '#ffffff', '#ffd6e4'); flower(c, 2, W0 + 2, 4, '#ffd6e4', '#fff'); }
+      outlineAbove(W0);
       break;
     }
     case 'pijama': if (layer !== 'front') break; inBody(() => {
