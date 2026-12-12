@@ -2,6 +2,7 @@
 // doar scurteaza drumul (energie, foame, boala, incasari, lemne vandute peste limita, angajat mai priceput).
 //  - cu recompensa: le alegi tu (butonul 📺); recompensa vine doar daca reclama s-a vazut pana la capat
 //  - intercalate: doar cat dormiti (cand timpul trece repede), niciodata in timpul unei activitati in doi
+// 1.18.2: Unity Ads e rezerva: cand AdMob nu are reclama (sau inca n-a aprobat aplicatia), o cerem de la Unity.
 // Pe Android vin prin pluginul AdMob, adaugat de ci/android_patch.py la build (nu e in package.json: pe iOS ramanem pe
 // Capacitor 6). In browser / pe calculator nu sunt reclame; in modul dezvoltator o „reclama de test” de 3 secunde.
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -29,23 +30,46 @@ interface AdMobPlugin {
   addListener(ev: string, cb: (x: unknown) => void): Promise<Listener>;
 }
 const AdMob = registerPlugin<AdMobPlugin>('AdMob');
-const native = () => Capacitor.getPlatform() === 'android' && Capacitor.isPluginAvailable('AdMob');
+/** Unity Ads (pluginul scris in ci/android_patch.py): rezerva cand AdMob nu are reclama */
+interface UnityAdsPlugin {
+  initialize(o: { gameId: string; test?: boolean }): Promise<void>;
+  load(o: { placement: string }): Promise<void>;
+  /** se termina dupa inchiderea reclamei: COMPLETED = vazuta pana la capat */
+  show(o: { placement: string }): Promise<{ state: string }>;
+}
+const Unity = registerPlugin<UnityAdsPlugin>('UnityAds');
+const UNITY = { game: '800526437', rewarded: 'BP_Rewarded_Android', interstitial: 'BP_Interstitial_Android' } as const;
+const android = () => Capacitor.getPlatform() === 'android';
+const hasAdmob = () => android() && Capacitor.isPluginAvailable('AdMob');
+const hasUnity = () => android() && Capacitor.isPluginAvailable('UnityAds');
+const native = () => hasAdmob() || hasUnity();
 const fake = () => !native() && (DEV || new URLSearchParams(location.search).has('fakeads'));
 
 let ready = false, starting: Promise<void> | null = null, rewardLoaded = false, interLoaded = false, showing = false;
-async function prepReward() { if (!native() || rewardLoaded) return; try { await AdMob.prepareRewardVideoAd({ adId: ID.rewarded, isTesting: !REAL, immersiveMode: true } as any); rewardLoaded = true; } catch { rewardLoaded = false; } }
-async function prepInter() { if (!native() || interLoaded) return; try { await AdMob.prepareInterstitial({ adId: ID.interstitial, isTesting: !REAL, immersiveMode: true } as any); interLoaded = true; } catch { interLoaded = false; } }
+let admobOk = false, unityOk = false, uReward = false, uInter = false;
+async function uPrep(kind: 'rewarded' | 'interstitial') {
+  if (!unityOk || (kind === 'rewarded' ? uReward : uInter)) return;
+  try { await Unity.load({ placement: UNITY[kind] }); if (kind === 'rewarded') uReward = true; else uInter = true; } catch { /* fara reclama acum */ }
+}
+async function prepReward() { if (!admobOk || rewardLoaded) return; try { await AdMob.prepareRewardVideoAd({ adId: ID.rewarded, isTesting: !REAL, immersiveMode: true } as any); rewardLoaded = true; } catch { rewardLoaded = false; } }
+async function prepInter() { if (!admobOk || interLoaded) return; try { await AdMob.prepareInterstitial({ adId: ID.interstitial, isTesting: !REAL, immersiveMode: true } as any); interLoaded = true; } catch { interLoaded = false; } }
 
 /** pornire: acordul pentru reclame (GDPR, in UE) si prima reclama pregatita, ca sa porneasca pe loc cand o ceri */
 function init() {
   if (starting) return starting;
   starting = (async () => {
     if (!native()) { ready = fake(); return; }
-    try {
+    if (hasAdmob()) try {
       await AdMob.initialize({ initializeForTesting: !REAL });
       try { const c = await AdMob.requestConsentInfo(); if (c.isConsentFormAvailable && c.status === 'REQUIRED') await AdMob.showConsentForm(); } catch { /* fara mesaj de acord configurat: AdMob decide singur */ }
-      ready = true; void prepReward(); void prepInter();
+      admobOk = true; void prepReward(); void prepInter();
     } catch (e) { console.warn('AdMob', e); }
+    // Unity dupa AdMob: ia acordul dat in mesajul de confidentialitate de mai sus
+    if (hasUnity()) try {
+      await Unity.initialize({ gameId: UNITY.game, test: !REAL });
+      unityOk = true; void uPrep('rewarded'); void uPrep('interstitial');
+    } catch (e) { console.warn('UnityAds', e); }
+    ready = admobOk || unityOk;
   })();
   return starting;
 }
@@ -73,14 +97,14 @@ export const Ads = {
   init() { void init(); },
   get showing() { return showing; },
   /** butonul „Confidențialitate reclame” din Setari (doar unde sunt reclame adevarate: Android) */
-  canPrivacy(): boolean { return native(); },
+  canPrivacy(): boolean { return hasAdmob(); },
   /**
    * GDPR: jucatorul isi schimba oricand acordul pentru reclame (cerinta Google pentru mesajul din UE).
    * Intoarce un mesaj scurt pentru buton cand formularul nu e necesar (in afara UE).
    */
   async privacy(): Promise<string | null> {
     await init();
-    if (!native()) return $t('📺 Reclamele nu merg pe acest dispozitiv');
+    if (!admobOk) return $t('📺 Reclamele nu merg pe acest dispozitiv');
     try {
       const c = await AdMob.requestConsentInfo();
       if (c.privacyOptionsRequirementStatus === 'REQUIRED' || c.isConsentFormAvailable) { await AdMob.showPrivacyOptionsForm(); return null; }
@@ -96,7 +120,13 @@ export const Ads = {
     await init();
     if (fake()) { showing = true; const ok = await fakeAd($t('Reclamă'), 3); showing = false; return ok; }
     if (!native() || !ready) { toast($t('📺 Reclamele nu merg pe acest dispozitiv')); return false; }
-    if (!rewardLoaded) { toast($t('📺 Se încarcă reclama…')); await prepReward(); }
+    if (!rewardLoaded && !uReward) { toast($t('📺 Se încarcă reclama…')); await Promise.all([prepReward(), uPrep('rewarded')]); }
+    if (!rewardLoaded && uReward) {
+      // AdMob n-are reclama: o arata Unity
+      uReward = false;
+      try { const r = await quiet(Unity.show({ placement: UNITY.rewarded })); return r.state === 'COMPLETED'; }
+      catch { return false; } finally { void uPrep('rewarded'); }
+    }
     if (!rewardLoaded) { toast($t('📺 Nu am găsit nicio reclamă acum. Mai încearcă puțin mai târziu')); return false; }
     rewardLoaded = false;
     // pluginul rezolva showRewardVideoAd DOAR cand se castiga recompensa; inchisa mai devreme, nu raspunde deloc.
@@ -120,7 +150,13 @@ export const Ads = {
     if (showing) return;
     await init();
     if (fake()) { showing = true; await fakeAd($t('Reclamă'), 2); showing = false; return; }
-    if (!native() || !ready || !interLoaded) { void prepInter(); return; }
+    if (!native() || !ready) return;
+    if (!interLoaded && uInter) {
+      uInter = false;
+      try { await quiet(Unity.show({ placement: UNITY.interstitial })); } catch { /* */ } finally { void uPrep('interstitial'); }
+      return;
+    }
+    if (!interLoaded) { void prepInter(); void uPrep('interstitial'); return; }
     interLoaded = false;
     try { await quiet(AdMob.showInterstitial()); } catch { /* */ } finally { void prepInter(); }
   },
