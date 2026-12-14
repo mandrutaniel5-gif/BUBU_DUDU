@@ -146,7 +146,9 @@ export function applyOp(w: WorldState, op: WorldOp) {
     case 'char': case 'npcs': case 'npcServe': return;
     case 'plot': { w.plots ??= {}; if (op.plot == null) delete w.plots[op.key]; else w.plots[op.key] = op.plot as any; return; }
     case 'plots': w.plots = (op.all ?? {}) as any; return; // Firebase nu pastreaza obiectele / listele goale
-    case 'clock': if (Math.abs((w.gameMin ?? 0) - op.gameMin) > 2) w.gameMin = op.gameMin; return;
+    // 1.18.3: ceasul doar inainte. Cine a ramas in urma (aplicatia a stat pe pauza cat a mers o reclama sau cat a fost
+    // in fundal) ajunge din urma; ceasul ramas in urma nu-l mai trage inapoi pe celalalt (va trezeati si se facea iar seara)
+    case 'clock': { const d = op.gameMin - (w.gameMin ?? 0); if (op.force ? Math.abs(d) > 2 : d > 2) w.gameMin = op.gameMin; return; }
     case 'res': { w.res ??= {}; w.res[op.res] = Math.max(0, (w.res[op.res] ?? 0) + op.delta); break; }
     case 'place': { w.placed ??= []; if (!w.placed.some(p => p.uid === op.uid)) w.placed.push({ uid: op.uid, type: op.type, gx: op.gx, gy: op.gy }); break; }
     case 'unplace': { w.placed = (w.placed ?? []).filter(p => p.uid !== op.uid); break; }

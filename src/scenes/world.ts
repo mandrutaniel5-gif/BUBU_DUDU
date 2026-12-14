@@ -346,6 +346,8 @@ export class WorldScene implements Scene {
     if (!w || w.v !== 1) return;
     const mine = this.w.chars[this.myId];
     w.chars[this.myId] = { ...w.chars[this.myId], gx: mine.gx, gy: mine.gy, area: (mine as any).area } as any;
+    // 1.18.3: nici lumea venita de la partener nu da ceasul inapoi (lumea lui putea fi salvata de dinainte de reclama)
+    if ((w.gameMin ?? 0) < (this.w.gameMin ?? 0)) w.gameMin = this.w.gameMin;
     const prevCh = this.chapter;
     this.w = { ...newWorld(), ...w, mod };
     this.syncPlaced(); this.hud.refreshGoal(); this.dirty = true;
@@ -434,7 +436,7 @@ export class WorldScene implements Scene {
   applyLocal(o: WorldOp) {
     // ceasul gazdei a sarit inainte (de ex. noaptea, cand dormiti, merge de 30 de ori mai repede la ea): orele sarite
     // trec si pentru nevoile personajului tau, altfel te trezeai obosit/obosita desi ai dormit toata noaptea
-    if (o.k === 'clock' && !this.isHost) {
+    if (o.k === 'clock' && !o.force) {
       const jump = (o.gameMin ?? 0) - (this.w.gameMin ?? 0);
       if (jump > 2 && jump < 16 * 60) {
         if (this.minigame?.id === 'bedtime' && this.me.activity?.a.id === 'sleep') this.minigame.obj.abort?.(); // noaptea merge mai departe la gazda: nu mai astepti in rutina
@@ -2206,11 +2208,12 @@ export class WorldScene implements Scene {
       if (this.holInvite && !this.minigame) this.checkHolInvite();
       if (this.pendingScene && !this.minigame) { this.sceneId = this.pendingScene; this.pendingScene = ''; this.sceneRemote = true; this.startCustom('cutscene'); }
       this.growPlots();
+      if (this.partnerOnline) this.netTick = (this.netTick + 1) % 6;
+      // 1.18.3: ceasul il trimitem amandoi (la 6 s): cine ramane in urma il ia pe al celuilalt
+      if (this.partnerOnline && this.netTick === 0) this.net.sendEvent({ t: 'op', op: { k: 'clock', gameMin: this.w.gameMin ?? 0 } });
       if (this.isHost && this.partnerOnline) {
-        this.netTick = (this.netTick + 1) % 6;
-        // clientii tarabei: la 2 s si doar daca s-au schimbat; ceasul: la 6 s
+        // clientii tarabei: la 2 s si doar daca s-au schimbat
         if (this.netTick % 2 === 0) { const L = this.npcPublic(), k = JSON.stringify(L.map(n => [n.id, n.state, Math.round(n.x * 2), n.wants])); if (k !== this.lastNpcKey) { this.lastNpcKey = k; this.net.sendEvent({ t: 'op', op: { k: 'npcs', list: L } }); } }
-        if (this.netTick === 0) this.net.sendEvent({ t: 'op', op: { k: 'clock', gameMin: this.w.gameMin ?? 0 } });
       }
     }
     const inside = (p: Pawn) => (p === this.me ? this.area : this.partnerArea()) === 'home' && p.gx >= HOUSE.x0 && p.gx <= HOUSE.x1 + 1 && p.gy >= HOUSE.y0 && p.gy <= HOUSE.y1 + 1;

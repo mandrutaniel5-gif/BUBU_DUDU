@@ -22,7 +22,7 @@ const HOL_AT: Record<string, { day: number; h: number; arg?: any }> = {
 export function setTime(s: S, day: number, h: number) {
   const gm = (Math.max(1, Math.round(day)) - 1) * 1440 + Math.round(h * 60);
   s.w.gameMin = gm; s.w.minutes = gm % 1440; s.w.day = Math.floor(gm / 1440) + 1;
-  s.op({ k: 'clock', gameMin: gm });
+  s.op({ k: 'clock', gameMin: gm, force: true });
   s.syncPlaced(); s.hud.refreshGoal();
 }
 /** capitolul ales: inainte (obiectivele se bifeaza ca la ⏭) sau inapoi (obiectivele capitolelor de dupa se sterg) */
